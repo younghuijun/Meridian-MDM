@@ -346,19 +346,82 @@ export interface ImportBatch {
   stagingRows?: StagingRow[];
 }
 
+export type SubscriptionObjectType = 'ENTITY' | 'HIERARCHY' | 'COLLECTION';
+
+export type SubscriptionFormat =
+  | 'LEAF_CURRENT'
+  | 'LEAF_HISTORY'
+  | 'LEAF_SCD2'
+  | 'DERIVED_LEVELS'
+  | 'DERIVED_PARENT_CHILD'
+  | 'COLLECTION_ATTRS'
+  | 'COLLECTION_MEMBERS';
+
+export type SubFilterOperator =
+  | 'eq'
+  | 'neq'
+  | 'contains'
+  | 'notContains'
+  | 'startsWith'
+  | 'gt'
+  | 'gte'
+  | 'lt'
+  | 'lte'
+  | 'isEmpty'
+  | 'isNotEmpty';
+
+export interface SubFilterCondition {
+  id: string;
+  field: string;
+  operator: SubFilterOperator;
+  value?: string;
+}
+
 export interface SubscriptionView {
   id: string;
   name: string;
   viewCode: string;
+  description?: string;
+  // Step 1: 主数据模型
   modelKey: ModelKey;
-  entityKey: string;
-  versionFlag: string;
+  // Step 2: 模型版本或版本标记
+  versionBindMode?: 'FLAG' | 'VERSION';
+  versionFlag?: string;
+  versionId?: string;
+  // Step 3: 数据对象
+  objectType?: SubscriptionObjectType;
+  // Step 4: 数据源
+  entityKey?: string;
+  hierarchyId?: string;
+  collectionCode?: string; // 'ALL' 或具体集合 code
+  // Step 5: 数据源格式
+  format?: SubscriptionFormat;
+  // 输出裁剪、脱敏与行过滤
   fields: string[];
-  rowFilter: string;
   maskedFields: string[];
-  subscribers: string[];
-  status: 'Active' | 'Paused';
+  filterLogic?: 'AND' | 'OR';
+  filterConditions?: SubFilterCondition[];
+  rowFilter: string;
+  // 协议与状态
+  protocols?: ('WEB_API' | 'MQ' | 'DB_VIEW')[];
+  subscribers?: string[];
+  status: 'Active' | 'Disabled' | 'Paused';
+  createdBy?: string;
   updatedAt: string;
+}
+
+export interface SubscriptionApiKey {
+  id: string;
+  name: string;
+  consumerSystem?: string;
+  apiKey: string;
+  keyPrefix: string;
+  boundSubscriptionIds: string[];
+  status: 'Active' | 'Disabled';
+  rateLimitQps: number;
+  description?: string;
+  createdAt: string;
+  lastUsedAt?: string;
 }
 
 export interface PushTarget {
