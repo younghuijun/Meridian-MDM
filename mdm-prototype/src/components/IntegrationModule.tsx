@@ -4,14 +4,14 @@ import {
   Button,
   Card,
   Col,
-  Form,
   Input,
-  Modal,
   Popconfirm,
   Row,
+  Segmented,
   Select,
   Space,
   Statistic,
+  Switch,
   Table,
   Tabs,
   Tag,
@@ -22,31 +22,58 @@ import {
 import {
   ApiOutlined,
   CloudUploadOutlined,
+  CopyOutlined,
   DatabaseOutlined,
   DeleteOutlined,
+  EditOutlined,
+  EyeOutlined,
   FileExcelOutlined,
+  KeyOutlined,
   PlayCircleOutlined,
   PlusOutlined,
+  ReloadOutlined,
   SearchOutlined,
-  SyncOutlined,
   TableOutlined,
 } from '@ant-design/icons';
-import { INITIAL_ETL_STAGING_POOL, MODEL_META } from '../data/mdmStore';
+import {
+  INITIAL_API_KEYS,
+  INITIAL_COLLECTIONS,
+  INITIAL_ETL_STAGING_POOL,
+  INITIAL_FLAGS,
+  INITIAL_TRANSACTIONS,
+  MODEL_META,
+} from '../data/mdmStore';
 import type {
   BusinessRule,
   EtlPendingBatch,
   ImportBatch,
   MdmVersion,
+  MdsCollectionDef,
   MemberRecord,
   ModelKey,
   ModelMeta,
   PushTarget,
+  SubscriptionApiKey,
+  SubscriptionObjectType,
   SubscriptionView,
   TransactionRecord,
+  VersionFlag,
 } from '../types';
 import { BATCH_STATUS_META } from '../utils/importEngine';
+import {
+  generateRandomApiKey,
+  getSubscriptionSourceLabel,
+  maskApiKeyDisplay,
+  normalizeSubscription,
+  resolveSubscriptionVersion,
+  SUBSCRIPTION_FORMAT_META,
+  SUBSCRIPTION_OBJECT_META,
+} from '../utils/subscriptionEngine';
+import { ApiKeyManagerModal } from './integration/ApiKeyManagerModal';
 import { ImportWizardModal } from './integration/ImportWizardModal';
 import { StagingDetailDrawer } from './integration/StagingDetailDrawer';
+import { SubscriptionDesignerDrawer } from './integration/SubscriptionDesignerDrawer';
+import { SubscriptionPreviewDrawer } from './integration/SubscriptionPreviewDrawer';
 
 const { Text } = Typography;
 
@@ -54,8 +81,11 @@ interface IntegrationModuleProps {
   models?: Record<string, ModelMeta>;
   modelKey: ModelKey;
   versions?: MdmVersion[];
+  flags?: VersionFlag[];
   currentVersion?: MdmVersion;
   dataMap?: Record<ModelKey, Record<string, MemberRecord[]>>;
+  transactions?: TransactionRecord[];
+  collections?: MdsCollectionDef[];
   rules?: BusinessRule[];
   onUpdateEntityData?: (mKey: ModelKey, eKey: string, records: MemberRecord[]) => void;
   onAddTransactions?: (txs: TransactionRecord[]) => void;
@@ -63,16 +93,21 @@ interface IntegrationModuleProps {
   onUpdateBatches: (batches: ImportBatch[]) => void;
   subscriptions: SubscriptionView[];
   onUpdateSubscriptions: (subs: SubscriptionView[]) => void;
-  pushTargets: PushTarget[];
-  onUpdatePushTargets: (targets: PushTarget[]) => void;
+  apiKeys?: SubscriptionApiKey[];
+  onUpdateApiKeys?: (keys: SubscriptionApiKey[]) => void;
+  pushTargets?: PushTarget[];
+  onUpdatePushTargets?: (targets: PushTarget[]) => void;
 }
 
 export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
   models,
   modelKey,
   versions = [],
+  flags = INITIAL_FLAGS,
   currentVersion,
   dataMap = {},
+  transactions = INITIAL_TRANSACTIONS,
+  collections = INITIAL_COLLECTIONS,
   rules = [],
   onUpdateEntityData,
   onAddTransactions,
@@ -80,11 +115,13 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
   onUpdateBatches,
   subscriptions,
   onUpdateSubscriptions,
-  pushTargets,
-  onUpdatePushTargets,
+  apiKeys: externalApiKeys,
+  onUpdateApiKeys,
 }) => {
   const resolvedModels = models && Object.keys(models).length > 0 ? models : MODEL_META;
-  const model = resolvedModels[modelKey] || Object.values(resolvedModels)[0] || MODEL_META.Product;
+  const [localApiKeys, setLocalApiKeys] = useState<SubscriptionApiKey[]>(INITIAL_API_KEYS);
+  const apiKeys = externalApiKeys || localApiKeys;
+  const updateApiKeys = onUpdateApiKeys || setLocalApiKeys;
 
   // 导入向导与暂存抽屉状态
   const [wizardOpen, setWizardOpen] = useState(false);
@@ -98,9 +135,20 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
   const [entityFilter, setEntityFilter] = useState<string>('ALL');
   const [keyword, setKeyword] = useState<string>('');
 
-  // 订阅视图弹窗
-  const [subModalOpen, setSubModalOpen] = useState(false);
-  const [subForm] = Form.useForm();
+  // 数据订阅与分发子视图及筛选状态
+  const [subViewTab, setSubViewTab] = useState<'services' | 'apikeys'>('services');
+  const [subModelFilter, setSubModelFilter] = useState<string>('ALL');
+  const [subObjectFilter, setSubObjectFilter] = useState<string>('ALL');
+  const [subStatusFilter, setSubStatusFilter] = useState<string>('ALL');
+  const [subKeyword, setSubKeyword] = useState<string>('');
+
+  // 订阅设计器抽屉、数据预览/沙箱抽屉、API Key 弹窗
+  const [designerOpen, setDesignerOpen] = useState(false);
+  const [editingSub, setEditingSub] = useState<SubscriptionView | null>(null);
+  const [previewSubId, setPreviewSubId] = useState<string | null>(null);
+  const [previewDefaultTab, setPreviewDefaultTab] = useState<'preview' | 'sandbox'>('preview');
+  const [apiKeyModalOpen, setApiKeyModalOpen] = useState(false);
+  const [editingApiKey, setEditingApiKey] = useState<SubscriptionApiKey | null>(null);
 
   const allEntityOptions = useMemo(() => {
     const opts: { label: string; value: string }[] = [];
@@ -170,26 +218,158 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
     message.success(`已清理暂存批次 ${batchId}`);
   };
 
-  const handleCreateSub = async () => {
-    const vals = await subForm.validateFields();
-    const newSub: SubscriptionView = {
-      id: `sub-${Date.now()}`,
-      name: vals.name,
-      viewCode: vals.viewCode,
-      modelKey,
-      entityKey: vals.entityKey,
-      versionFlag: vals.versionFlag,
-      fields: vals.fields || ['Code', 'Name'],
-      rowFilter: vals.rowFilter || 'isDeleted = false',
-      maskedFields: vals.maskedFields || [],
-      subscribers: ['外部订阅应用'],
-      status: 'Active',
-      updatedAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
-    };
-    onUpdateSubscriptions([newSub, ...subscriptions]);
-    setSubModalOpen(false);
-    subForm.resetFields();
-    message.success(`订阅视图 ${newSub.viewCode} 已创建并生效`);
+  // ==================== 数据订阅与分发逻辑 ====================
+  const normalizedSubscriptions = useMemo(
+    () => subscriptions.map((s) => normalizeSubscription(s)),
+    [subscriptions]
+  );
+
+  const filteredSubscriptions = useMemo(() => {
+    const kw = subKeyword.trim().toLowerCase();
+    return normalizedSubscriptions.filter((s) => {
+      if (subModelFilter !== 'ALL' && s.modelKey !== subModelFilter) return false;
+      if (subObjectFilter !== 'ALL' && s.objectType !== subObjectFilter) return false;
+      if (subStatusFilter !== 'ALL' && s.status !== subStatusFilter) return false;
+      if (kw) {
+        const sourceLbl = getSubscriptionSourceLabel(s, resolvedModels, collections);
+        const hay = `${s.name} ${s.viewCode} ${s.modelKey} ${sourceLbl} ${s.description || ''}`.toLowerCase();
+        if (!hay.includes(kw)) return false;
+      }
+      return true;
+    });
+  }, [normalizedSubscriptions, subModelFilter, subObjectFilter, subStatusFilter, subKeyword, resolvedModels, collections]);
+
+  const subKpi = useMemo(() => {
+    const total = normalizedSubscriptions.length;
+    const activeCount = normalizedSubscriptions.filter((s) => s.status === 'Active').length;
+    const entityCount = normalizedSubscriptions.filter((s) => s.objectType === 'ENTITY').length;
+    const hierarchyCount = normalizedSubscriptions.filter((s) => s.objectType === 'HIERARCHY').length;
+    const collectionCount = normalizedSubscriptions.filter((s) => s.objectType === 'COLLECTION').length;
+    const activeKeysCount = apiKeys.filter((k) => k.status === 'Active').length;
+    return { total, activeCount, entityCount, hierarchyCount, collectionCount, activeKeysCount };
+  }, [normalizedSubscriptions, apiKeys]);
+
+  const activePreviewSub = useMemo(
+    () => normalizedSubscriptions.find((s) => s.id === previewSubId) || null,
+    [normalizedSubscriptions, previewSubId]
+  );
+
+  const subscriptionQueryContext = useMemo(
+    () => ({
+      models: resolvedModels,
+      versions,
+      flags,
+      dataMap,
+      transactions,
+      collections,
+    }),
+    [resolvedModels, versions, flags, dataMap, transactions, collections]
+  );
+
+  const handleSaveSubscription = ({
+    subscription: savedSub,
+    boundApiKeyIds,
+  }: {
+    subscription: SubscriptionView;
+    boundApiKeyIds: string[];
+  }) => {
+    const exists = subscriptions.some((s) => s.id === savedSub.id);
+    const nextSubs = exists
+      ? subscriptions.map((s) => (s.id === savedSub.id ? savedSub : s))
+      : [savedSub, ...subscriptions];
+    onUpdateSubscriptions(nextSubs);
+
+    // 双向同步 API Key 的 boundSubscriptionIds
+    const nextKeys = apiKeys.map((k) => {
+      const shouldBind = boundApiKeyIds.includes(k.id);
+      const currentlyBound = k.boundSubscriptionIds.includes(savedSub.id);
+      if (shouldBind && !currentlyBound) {
+        return { ...k, boundSubscriptionIds: [...k.boundSubscriptionIds, savedSub.id] };
+      }
+      if (!shouldBind && currentlyBound) {
+        return {
+          ...k,
+          boundSubscriptionIds: k.boundSubscriptionIds.filter((id) => id !== savedSub.id),
+        };
+      }
+      return k;
+    });
+    updateApiKeys(nextKeys);
+
+    setDesignerOpen(false);
+    setEditingSub(null);
+    message.success(
+      exists
+        ? `订阅服务「${savedSub.name}」已更新`
+        : `订阅服务「${savedSub.name}」已创建并发布 Web API`
+    );
+  };
+
+  const handleToggleSubscriptionStatus = (subId: string, nextActive: boolean) => {
+    const nextStatus = nextActive ? 'Active' : 'Disabled';
+    const now = new Date().toISOString().slice(0, 16).replace('T', ' ');
+    onUpdateSubscriptions(
+      subscriptions.map((s) =>
+        s.id === subId ? { ...s, status: nextStatus, updatedAt: now } : s
+      )
+    );
+    message.success(nextActive ? '订阅服务已启用' : '订阅服务已禁用（外部 API 拉取已暂停）');
+  };
+
+  const handleDeleteSubscription = (sub: SubscriptionView) => {
+    onUpdateSubscriptions(subscriptions.filter((s) => s.id !== sub.id));
+    updateApiKeys(
+      apiKeys.map((k) => ({
+        ...k,
+        boundSubscriptionIds: k.boundSubscriptionIds.filter((id) => id !== sub.id),
+      }))
+    );
+    if (previewSubId === sub.id) setPreviewSubId(null);
+    message.success(`已删除订阅服务 ${sub.viewCode}`);
+  };
+
+  const handleSaveApiKey = (savedKey: SubscriptionApiKey) => {
+    const exists = apiKeys.some((k) => k.id === savedKey.id);
+    const nextKeys = exists
+      ? apiKeys.map((k) => (k.id === savedKey.id ? savedKey : k))
+      : [savedKey, ...apiKeys];
+    updateApiKeys(nextKeys);
+    setApiKeyModalOpen(false);
+    setEditingApiKey(null);
+    message.success(exists ? `API Key「${savedKey.name}」授权配置已更新` : `已创建 API Key「${savedKey.name}」`);
+  };
+
+  const handleToggleApiKeyStatus = (keyId: string, nextActive: boolean) => {
+    updateApiKeys(
+      apiKeys.map((k) => (k.id === keyId ? { ...k, status: nextActive ? 'Active' : 'Disabled' } : k))
+    );
+    message.success(nextActive ? 'API Key 已启用' : 'API Key 已禁用');
+  };
+
+  const handleRotateApiKey = (record: SubscriptionApiKey) => {
+    const fresh = generateRandomApiKey();
+    updateApiKeys(
+      apiKeys.map((k) =>
+        k.id === record.id ? { ...k, apiKey: fresh.apiKey, keyPrefix: fresh.keyPrefix } : k
+      )
+    );
+    message.success(`已重置「${record.name}」的密钥，旧密钥立即失效`);
+  };
+
+  const handleDeleteApiKey = (record: SubscriptionApiKey) => {
+    updateApiKeys(apiKeys.filter((k) => k.id !== record.id));
+    message.success(`已删除 API Key「${record.name}」`);
+  };
+
+  const handleQuickBindApiKey = (apiKeyId: string, subscriptionId: string) => {
+    updateApiKeys(
+      apiKeys.map((k) =>
+        k.id === apiKeyId && !k.boundSubscriptionIds.includes(subscriptionId)
+          ? { ...k, boundSubscriptionIds: [...k.boundSubscriptionIds, subscriptionId] }
+          : k
+      )
+    );
+    message.success('已将该 API Key 与当前订阅服务绑定授权');
   };
 
   return (
@@ -484,80 +664,529 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
             label: `数据订阅与分发 (${subscriptions.length})`,
             icon: <ApiOutlined />,
             children: (
-              <div className="flex flex-col gap-4">
-                <Card
-                  size="small"
-                  title="订阅视图构建器 (Subscription Views)"
-                  extra={
-                    <Button type="primary" size="small" icon={<PlusOutlined />} onClick={() => setSubModalOpen(true)}>
-                      新建订阅视图
-                    </Button>
-                  }
-                >
-                  <Table<SubscriptionView>
+              <div className="flex flex-col gap-3">
+                {/* KPI 概览卡片 */}
+                <Row gutter={12}>
+                  <Col span={5}>
+                    <Card size="small" className="bg-slate-50/70">
+                      <Statistic
+                        title={<span className="text-xs text-gray-500">数据订阅服务总数</span>}
+                        value={subKpi.total}
+                        suffix={<span className="text-xs text-gray-400">个</span>}
+                        valueStyle={{ fontSize: 20, fontWeight: 700 }}
+                      />
+                    </Card>
+                  </Col>
+                  <Col span={5}>
+                    <Card size="small" className="bg-green-50/40">
+                      <Statistic
+                        title={<span className="text-xs text-gray-500">运行中 / 已停用</span>}
+                        value={subKpi.activeCount}
+                        valueStyle={{ fontSize: 20, fontWeight: 700, color: '#16a34a' }}
+                        suffix={
+                          <span className="text-xs text-gray-400">
+                            / {subKpi.total - subKpi.activeCount} 禁用
+                          </span>
+                        }
+                      />
+                    </Card>
+                  </Col>
+                  <Col span={6}>
+                    <Card size="small">
+                      <div className="text-xs text-gray-500 mb-1.5">多对象订阅分布</div>
+                      <Space size={6} wrap>
+                        <Tag color="blue" className="m-0">
+                          实体成员 {subKpi.entityCount}
+                        </Tag>
+                        <Tag color="purple" className="m-0">
+                          层级视图 {subKpi.hierarchyCount}
+                        </Tag>
+                        <Tag color="cyan" className="m-0">
+                          集合视图 {subKpi.collectionCount}
+                        </Tag>
+                      </Space>
+                    </Card>
+                  </Col>
+                  <Col span={4}>
+                    <Card size="small" className="bg-blue-50/40">
+                      <Statistic
+                        title={<span className="text-xs text-gray-500">有效 API Key</span>}
+                        value={subKpi.activeKeysCount}
+                        valueStyle={{ fontSize: 20, fontWeight: 700, color: '#2563eb' }}
+                        suffix={<span className="text-xs text-gray-400">/ {apiKeys.length}</span>}
+                      />
+                    </Card>
+                  </Col>
+                  <Col span={4}>
+                    <Card size="small" className="bg-gray-50/70">
+                      <div className="text-xs text-gray-500 mb-1.5">协议支持矩阵</div>
+                      <Space size={4} wrap>
+                        <Tag color="success" className="m-0 text-[11px]">
+                          Web API
+                        </Tag>
+                        <Tooltip title="MQ 消息推送与 ETL 数据库视图本期暂时搁置，后续版本支持">
+                          <Tag className="m-0 text-[10px] text-gray-400">MQ/DB View 暂缓</Tag>
+                        </Tooltip>
+                      </Space>
+                    </Card>
+                  </Col>
+                </Row>
+
+                {/* Segmented 双子视图切换与主操作栏 */}
+                <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 p-2.5 rounded border border-slate-100">
+                  <Segmented
                     size="small"
-                    rowKey="id"
-                    pagination={false}
-                    dataSource={subscriptions}
-                    columns={[
-                      { title: '视图名称', dataIndex: 'name', width: 190 },
-                      { title: '物理视图名', dataIndex: 'viewCode', width: 220, render: (v) => <code className="text-xs">{v}</code> },
-                      { title: '模型 / 实体', key: 'me', width: 160, render: (_, r) => `${r.modelKey}.${r.entityKey}` },
-                      { title: '绑定标记', dataIndex: 'versionFlag', width: 100, render: (v) => <Tag color="geekblue">{v}</Tag> },
-                      { title: '脱敏字段', dataIndex: 'maskedFields', width: 140, render: (arr: string[]) => (arr.length ? arr.map((f) => <Tag key={f} color="magenta">{f}</Tag>) : '-') },
-                      { title: '状态', dataIndex: 'status', width: 85, render: (s) => <Badge status={s === 'Active' ? 'success' : 'default'} text={s} /> },
+                    value={subViewTab}
+                    onChange={(val) => setSubViewTab(val as 'services' | 'apikeys')}
+                    options={[
+                      {
+                        label: `订阅服务管理 (${subscriptions.length})`,
+                        value: 'services',
+                        icon: <ApiOutlined />,
+                      },
+                      {
+                        label: `API Key 授权管理 (${apiKeys.length})`,
+                        value: 'apikeys',
+                        icon: <KeyOutlined />,
+                      },
                     ]}
                   />
-                </Card>
 
-                <Card size="small" title="外部系统推送监控 (Downstream Delivery)">
-                  <Table<PushTarget>
+                  {subViewTab === 'services' ? (
+                    <Button
+                      type="primary"
+                      size="small"
+                      icon={<PlusOutlined />}
+                      onClick={() => {
+                        setEditingSub(null);
+                        setDesignerOpen(true);
+                      }}
+                    >
+                      新建数据订阅
+                    </Button>
+                  ) : (
+                    <Button
+                      type="primary"
+                      size="small"
+                      icon={<PlusOutlined />}
+                      onClick={() => {
+                        setEditingApiKey(null);
+                        setApiKeyModalOpen(true);
+                      }}
+                    >
+                      创建 API Key
+                    </Button>
+                  )}
+                </div>
+
+                {subViewTab === 'services' ? (
+                  <div className="flex flex-col gap-2.5">
+                    {/* 订阅列表多维筛选栏 */}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <Space wrap size={8}>
+                        <Input
+                          size="small"
+                          allowClear
+                          prefix={<SearchOutlined className="text-gray-400" />}
+                          placeholder="搜索订阅名称 / 标识 / 数据源..."
+                          style={{ width: 240 }}
+                          value={subKeyword}
+                          onChange={(e) => setSubKeyword(e.target.value)}
+                        />
+                        <Select
+                          size="small"
+                          value={subModelFilter}
+                          onChange={setSubModelFilter}
+                          style={{ width: 170 }}
+                          options={[
+                            { label: '全部主数据模型', value: 'ALL' },
+                            ...Object.values(resolvedModels).map((m) => ({
+                              label: m.cnName,
+                              value: m.key,
+                            })),
+                          ]}
+                        />
+                        <Select
+                          size="small"
+                          value={subObjectFilter}
+                          onChange={setSubObjectFilter}
+                          style={{ width: 145 }}
+                          options={[
+                            { label: '全部数据对象', value: 'ALL' },
+                            { label: '实体成员', value: 'ENTITY' },
+                            { label: '层级视图', value: 'HIERARCHY' },
+                            { label: '集合视图', value: 'COLLECTION' },
+                          ]}
+                        />
+                        <Select
+                          size="small"
+                          value={subStatusFilter}
+                          onChange={setSubStatusFilter}
+                          style={{ width: 130 }}
+                          options={[
+                            { label: '全部状态', value: 'ALL' },
+                            { label: '已启用', value: 'Active' },
+                            { label: '已禁用', value: 'Disabled' },
+                          ]}
+                        />
+                      </Space>
+                      <Text type="secondary" className="text-xs">
+                        当前显示 {filteredSubscriptions.length} / {subscriptions.length} 个订阅服务
+                      </Text>
+                    </div>
+
+                    <Table
+                      size="small"
+                      rowKey="id"
+                      dataSource={filteredSubscriptions}
+                      scroll={{ x: 1020 }}
+                      pagination={{
+                        pageSize: 8,
+                        size: 'small',
+                        showSizeChanger: true,
+                        showTotal: (t) => `共 ${t} 个数据订阅服务`,
+                      }}
+                      columns={[
+                        {
+                          title: '订阅服务名称 / API 标识',
+                          key: 'name',
+                          width: 230,
+                          fixed: 'left',
+                          render: (_, r) => (
+                            <div className="leading-tight">
+                              <a
+                                className="font-semibold text-xs"
+                                onClick={() => {
+                                  setPreviewDefaultTab('preview');
+                                  setPreviewSubId(r.id);
+                                }}
+                              >
+                                {r.name}
+                              </a>
+                              <div className="text-[11px] font-mono text-gray-500 mt-0.5">
+                                {r.viewCode}
+                              </div>
+                            </div>
+                          ),
+                        },
+                        {
+                          title: '订阅数据源（模型 / 版本 / 对象 / 格式）',
+                          key: 'sourceConfig',
+                          width: 340,
+                          render: (_, r) => {
+                            const { bindLabel } = resolveSubscriptionVersion(r, versions, flags);
+                            const objMeta = SUBSCRIPTION_OBJECT_META[r.objectType];
+                            const fmtMeta = SUBSCRIPTION_FORMAT_META[r.format];
+                            const srcLabel = getSubscriptionSourceLabel(
+                              r,
+                              resolvedModels,
+                              collections
+                            );
+                            return (
+                              <div className="leading-tight">
+                                <div className="flex items-center flex-wrap gap-1">
+                                  <Tag color="geekblue" className="m-0 text-[11px]">
+                                    {r.modelKey}
+                                  </Tag>
+                                  <span className="text-[11px] text-gray-500">{bindLabel}</span>
+                                  <span className="text-gray-300">|</span>
+                                  <Tag color={objMeta.badgeColor} className="m-0 text-[11px]">
+                                    {objMeta.label}
+                                  </Tag>
+                                  <Tooltip title={fmtMeta.enName}>
+                                    <Tag color={fmtMeta.tagColor} className="m-0 text-[11px]">
+                                      {fmtMeta.cnName}
+                                    </Tag>
+                                  </Tooltip>
+                                </div>
+                                <div
+                                  className="text-xs text-gray-700 mt-1 truncate"
+                                  title={`${srcLabel} · ${fmtMeta.enName}`}
+                                >
+                                  {srcLabel}
+                                </div>
+                              </div>
+                            );
+                          },
+                        },
+                        {
+                          title: '分发协议与 API Key 授权',
+                          key: 'auth',
+                          width: 190,
+                          render: (_, r) => {
+                            const boundKeys = apiKeys.filter((k) =>
+                              k.boundSubscriptionIds.includes(r.id)
+                            );
+                            const activeBoundCount = boundKeys.filter(
+                              (k) => k.status === 'Active'
+                            ).length;
+                            return (
+                              <div className="leading-tight">
+                                <Space size={4}>
+                                  <Tag color="blue" className="m-0 text-[11px]">
+                                    Web API
+                                  </Tag>
+                                  {activeBoundCount > 0 ? (
+                                    <Tooltip
+                                      title={`已授权凭证：${boundKeys.map((k) => k.name).join('、')}`}
+                                    >
+                                      <Tag color="success" className="m-0 text-[11px] cursor-pointer">
+                                        <KeyOutlined className="mr-0.5" />
+                                        {activeBoundCount} 个有效 Key
+                                      </Tag>
+                                    </Tooltip>
+                                  ) : (
+                                    <Tooltip title="未绑定有效 API Key，外部 Web API 调用将被拒绝">
+                                      <Tag color="warning" className="m-0 text-[11px]">
+                                        未授权 Key
+                                      </Tag>
+                                    </Tooltip>
+                                  )}
+                                </Space>
+                                {r.maskedFields && r.maskedFields.length > 0 && (
+                                  <div className="text-[11px] text-pink-600 mt-0.5">
+                                    脱敏: {r.maskedFields.join(', ')}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          },
+                        },
+                        {
+                          title: '状态',
+                          key: 'status',
+                          width: 92,
+                          align: 'center',
+                          render: (_, r) => (
+                            <Switch
+                              size="small"
+                              checked={r.status === 'Active'}
+                              checkedChildren="启用"
+                              unCheckedChildren="禁用"
+                              onChange={(checked) => handleToggleSubscriptionStatus(r.id, checked)}
+                            />
+                          ),
+                        },
+                        {
+                          title: '更新时间',
+                          dataIndex: 'updatedAt',
+                          width: 135,
+                          render: (v) => <span className="text-xs text-gray-500">{v}</span>,
+                        },
+                        {
+                          title: '操作',
+                          key: 'actions',
+                          width: 210,
+                          fixed: 'right',
+                          render: (_, r) => (
+                            <Space size={2}>
+                              <Button
+                                size="small"
+                                type="link"
+                                className="px-1.5"
+                                icon={<EyeOutlined />}
+                                onClick={() => {
+                                  setPreviewDefaultTab('preview');
+                                  setPreviewSubId(r.id);
+                                }}
+                              >
+                                预览
+                              </Button>
+                              <Button
+                                size="small"
+                                type="link"
+                                className="px-1.5"
+                                icon={<ApiOutlined />}
+                                onClick={() => {
+                                  setPreviewDefaultTab('sandbox');
+                                  setPreviewSubId(r.id);
+                                }}
+                              >
+                                API 调试
+                              </Button>
+                              <Button
+                                size="small"
+                                type="link"
+                                className="px-1.5"
+                                icon={<EditOutlined />}
+                                onClick={() => {
+                                  setEditingSub(r);
+                                  setDesignerOpen(true);
+                                }}
+                              >
+                                修改
+                              </Button>
+                              <Popconfirm
+                                title={`确认删除订阅服务「${r.name}」？`}
+                                description="删除后关联的 API Key 授权绑定将同步解除。"
+                                onConfirm={() => handleDeleteSubscription(r)}
+                              >
+                                <Button
+                                  size="small"
+                                  type="link"
+                                  danger
+                                  className="px-1"
+                                  icon={<DeleteOutlined />}
+                                />
+                              </Popconfirm>
+                            </Space>
+                          ),
+                        },
+                      ]}
+                    />
+                  </div>
+                ) : (
+                  /* 子视图 B：API Key 授权管理 */
+                  <Table<SubscriptionApiKey>
                     size="small"
                     rowKey="id"
+                    dataSource={apiKeys}
+                    scroll={{ x: 1100 }}
                     pagination={false}
-                    dataSource={pushTargets}
                     columns={[
-                      { title: '下游系统', dataIndex: 'name', width: 180 },
-                      { title: '类型', dataIndex: 'systemType', width: 90, render: (v) => <Tag>{v}</Tag> },
-                      { title: '协议', dataIndex: 'protocol', width: 110 },
-                      { title: '推送频率', dataIndex: 'frequency', width: 100 },
                       {
-                        title: '最近状态',
-                        dataIndex: 'lastStatus',
-                        width: 100,
-                        render: (s) => (
-                          <Tag color={s === 'SUCCESS' ? 'success' : s === 'DELAYED' ? 'warning' : 'error'}>
-                            {s === 'SUCCESS' ? '正常' : s === 'DELAYED' ? '延迟' : '失败'}
-                          </Tag>
+                        title: '凭证 / 消费方名称',
+                        key: 'name',
+                        width: 210,
+                        render: (_, r) => (
+                          <div className="leading-tight">
+                            <div className="font-semibold text-xs">{r.name}</div>
+                            {r.consumerSystem && (
+                              <div className="text-[11px] text-gray-400 mt-0.5">
+                                {r.consumerSystem}
+                              </div>
+                            )}
+                          </div>
                         ),
                       },
-                      { title: '最近推送时间', dataIndex: 'lastPushTime', width: 160 },
+                      {
+                        title: 'API Key (X-API-Key)',
+                        key: 'apiKey',
+                        width: 270,
+                        render: (_, r) => (
+                          <Space size={6}>
+                            <code className="text-xs bg-slate-100 px-1.5 py-0.5 rounded">
+                              {maskApiKeyDisplay(r.apiKey)}
+                            </code>
+                            <Tooltip title="复制完整 API Key">
+                              <Button
+                                size="small"
+                                type="text"
+                                icon={<CopyOutlined />}
+                                onClick={() => {
+                                  navigator.clipboard?.writeText(r.apiKey);
+                                  message.success(`已复制「${r.name}」的 API Key`);
+                                }}
+                              />
+                            </Tooltip>
+                            <Popconfirm
+                              title="确认重置此 API Key 密钥？"
+                              description="重置后原密钥立即失效，下游系统需更新请求头配置。"
+                              onConfirm={() => handleRotateApiKey(r)}
+                            >
+                              <Tooltip title="重置密钥">
+                                <Button size="small" type="text" icon={<ReloadOutlined />} />
+                              </Tooltip>
+                            </Popconfirm>
+                          </Space>
+                        ),
+                      },
+                      {
+                        title: '已绑定授权的数据订阅服务',
+                        key: 'boundSubs',
+                        width: 310,
+                        render: (_, r) => {
+                          const boundList = normalizedSubscriptions.filter((s) =>
+                            r.boundSubscriptionIds.includes(s.id)
+                          );
+                          if (boundList.length === 0) {
+                            return <span className="text-xs text-gray-400">未绑定任何订阅服务</span>;
+                          }
+                          return (
+                            <Space size={[4, 4]} wrap>
+                              {boundList.map((s) => (
+                                <Tag
+                                  key={s.id}
+                                  color={s.status === 'Active' ? 'blue' : 'default'}
+                                  className="m-0 text-[11px] cursor-pointer"
+                                  onClick={() => {
+                                    setPreviewDefaultTab('sandbox');
+                                    setPreviewSubId(s.id);
+                                  }}
+                                >
+                                  {s.name}
+                                </Tag>
+                              ))}
+                            </Space>
+                          );
+                        },
+                      },
+                      {
+                        title: '限流 (QPS)',
+                        dataIndex: 'rateLimitQps',
+                        width: 95,
+                        align: 'right',
+                        render: (v) => <span className="font-mono text-xs">{v} req/s</span>,
+                      },
+                      {
+                        title: '状态',
+                        key: 'status',
+                        width: 90,
+                        align: 'center',
+                        render: (_, r) => (
+                          <Switch
+                            size="small"
+                            checked={r.status === 'Active'}
+                            checkedChildren="启用"
+                            unCheckedChildren="禁用"
+                            onChange={(checked) => handleToggleApiKeyStatus(r.id, checked)}
+                          />
+                        ),
+                      },
+                      {
+                        title: '最近调用时间',
+                        dataIndex: 'lastUsedAt',
+                        width: 145,
+                        render: (v) => <span className="text-xs text-gray-500">{v || '暂无调用'}</span>,
+                      },
                       {
                         title: '操作',
-                        key: 'act',
-                        width: 100,
+                        key: 'op',
+                        width: 145,
+                        fixed: 'right',
                         render: (_, r) => (
-                          <Button
-                            size="small"
-                            icon={<SyncOutlined />}
-                            onClick={() => {
-                              onUpdatePushTargets(
-                                pushTargets.map((t) =>
-                                  t.id === r.id
-                                    ? { ...t, lastStatus: 'SUCCESS', lastPushTime: new Date().toISOString().slice(0, 19).replace('T', ' '), lastCount: 505 }
-                                    : t
-                                )
-                              );
-                              message.success(`已向 ${r.name} 重新推送主数据`);
-                            }}
-                          >
-                            重试
-                          </Button>
+                          <Space size={4}>
+                            <Button
+                              size="small"
+                              type="link"
+                              className="px-1.5"
+                              icon={<EditOutlined />}
+                              onClick={() => {
+                                setEditingApiKey(r);
+                                setApiKeyModalOpen(true);
+                              }}
+                            >
+                              授权/编辑
+                            </Button>
+                            <Popconfirm
+                              title={`确认删除 API Key「${r.name}」？`}
+                              description="删除后使用该凭证的下游 Web API 请求将立即返回 401。"
+                              onConfirm={() => handleDeleteApiKey(r)}
+                            >
+                              <Button
+                                size="small"
+                                type="link"
+                                danger
+                                className="px-1"
+                                icon={<DeleteOutlined />}
+                              />
+                            </Popconfirm>
+                          </Space>
                         ),
                       },
                     ]}
                   />
-                </Card>
+                )}
               </div>
             ),
           },
@@ -595,29 +1224,46 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
         onUpdateBatch={(payload) => handleCommitBatch(payload)}
       />
 
-      {/* 新建订阅视图 Modal */}
-      <Modal title="新建数据订阅视图" open={subModalOpen} onCancel={() => setSubModalOpen(false)} onOk={handleCreateSub}>
-        <Form form={subForm} layout="vertical" size="small">
-          <Form.Item name="name" label="订阅视图名称" rules={[{ required: true }]}>
-            <Input placeholder="如 BI 销售分析标准产品视图" />
-          </Form.Item>
-          <Form.Item name="viewCode" label="物理视图标识" rules={[{ required: true }]}>
-            <Input placeholder="如 vw_mdm_prd_bi" />
-          </Form.Item>
-          <Form.Item name="entityKey" label="源实体" initialValue={model.entities[0]?.key}>
-            <Select options={model.entities.map((e) => ({ label: e.cnName, value: e.key }))} />
-          </Form.Item>
-          <Form.Item name="versionFlag" label="绑定版本标记" initialValue="Current">
-            <Select options={[{ label: 'Current', value: 'Current' }, { label: '2026_Q1_Audited', value: '2026_Q1_Audited' }]} />
-          </Form.Item>
-          <Form.Item name="fields" label="输出字段" initialValue={['Code', 'Name']}>
-            <Select mode="multiple" options={(model.entities[0]?.attributes || []).map((a) => ({ label: `${a.label} (${a.name})`, value: a.name }))} />
-          </Form.Item>
-          <Form.Item name="rowFilter" label="行级过滤条件" initialValue="isDeleted = false">
-            <Input />
-          </Form.Item>
-        </Form>
-      </Modal>
+      {/* 五步级联订阅新建/编辑抽屉 */}
+      <SubscriptionDesignerDrawer
+        open={designerOpen}
+        editingSub={editingSub}
+        defaultModelKey={modelKey}
+        models={resolvedModels}
+        versions={versions}
+        flags={flags}
+        collections={collections}
+        existingSubscriptions={normalizedSubscriptions}
+        apiKeys={apiKeys}
+        onClose={() => {
+          setDesignerOpen(false);
+          setEditingSub(null);
+        }}
+        onSave={handleSaveSubscription}
+      />
+
+      {/* 订阅数据预览与 Web API 鉴权沙箱抽屉 */}
+      <SubscriptionPreviewDrawer
+        open={Boolean(activePreviewSub)}
+        subscription={activePreviewSub}
+        defaultTab={previewDefaultTab}
+        apiKeys={apiKeys}
+        queryContext={subscriptionQueryContext}
+        onClose={() => setPreviewSubId(null)}
+        onQuickBindApiKey={handleQuickBindApiKey}
+      />
+
+      {/* API Key 新建/编辑与订阅绑定弹窗 */}
+      <ApiKeyManagerModal
+        open={apiKeyModalOpen}
+        editingKey={editingApiKey}
+        subscriptions={normalizedSubscriptions}
+        onClose={() => {
+          setApiKeyModalOpen(false);
+          setEditingApiKey(null);
+        }}
+        onSave={handleSaveApiKey}
+      />
     </div>
   );
 };

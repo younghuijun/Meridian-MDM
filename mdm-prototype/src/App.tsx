@@ -16,6 +16,7 @@ import {
 import { applyThemeCssVars, MDM_THEMES } from './themes';
 import {
   INITIAL_ANNOTATIONS,
+  INITIAL_API_KEYS,
   INITIAL_BATCHES,
   INITIAL_COLLECTIONS,
   INITIAL_DATA,
@@ -35,6 +36,7 @@ import type {
   MemberRecord,
   ModelKey,
   ModelMeta,
+  SubscriptionApiKey,
   ThemeKey,
   ValidationLaunchRequest,
   ValidationRunReport,
@@ -70,6 +72,7 @@ export default function App() {
   const [rules, setRules] = useState(INITIAL_RULES);
   const [batches, setBatches] = useState(INITIAL_BATCHES);
   const [subscriptions, setSubscriptions] = useState(INITIAL_SUBSCRIPTIONS);
+  const [apiKeys, setApiKeys] = useState<SubscriptionApiKey[]>(INITIAL_API_KEYS);
   const [pushTargets, setPushTargets] = useState(INITIAL_PUSH_TARGETS);
   const [roles, setRoles] = useState(INITIAL_ROLES);
   const [users, setUsers] = useState(INITIAL_USERS);
@@ -487,8 +490,11 @@ export default function App() {
                 models={models}
                 modelKey={activeModelKey}
                 versions={versions}
+                flags={flags}
                 currentVersion={currentVersion}
                 dataMap={dataMap}
+                transactions={transactions}
+                collections={collections}
                 rules={rules}
                 onUpdateEntityData={handleUpdateEntityData}
                 onAddTransactions={(txs) => setTransactions((prev) => [...txs, ...prev])}
@@ -496,6 +502,8 @@ export default function App() {
                 onUpdateBatches={setBatches}
                 subscriptions={subscriptions}
                 onUpdateSubscriptions={setSubscriptions}
+                apiKeys={apiKeys}
+                onUpdateApiKeys={setApiKeys}
                 pushTargets={pushTargets}
                 onUpdatePushTargets={setPushTargets}
               />
