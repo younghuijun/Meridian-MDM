@@ -1,0 +1,29 @@
+# 依赖与构建产物
+node_modules/
+dist/
+target/
+*.jar
+*.war
+*.class
+*.log
+
+# 临时与 IDE 目录
+.test-tmp/
+.tmp/
+mdm-prototype/.tmp/
+.vscode/
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+
+# 环境变量与本地敏感配置
+.env
+.env.local
+.claude/settings.local.json
+
+# 参考资料与示例数据
+docs/
+mssql-mds-docs/
+mdm示例数据/
+misc/

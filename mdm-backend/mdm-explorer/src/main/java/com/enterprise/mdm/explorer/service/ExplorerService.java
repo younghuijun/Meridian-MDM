@@ -1,0 +1,1347 @@
+package com.enterprise.mdm.explorer.service;
+
+import com.enterprise.mdm.common.api.PageResult;
+import com.enterprise.mdm.common.constant.MdmConstants;
+import com.enterprise.mdm.common.exception.MdmException;
+import com.enterprise.mdm.common.util.IdentifierValidator;
+import com.enterprise.mdm.common.util.MaskingUtil;
+import com.enterprise.mdm.explorer.dto.MemberQueryRequest;
+import com.enterprise.mdm.explorer.dto.MemberSaveRequest;
+import com.enterprise.mdm.modeling.dto.EntityDetailDto;
+import com.enterprise.mdm.modeling.dto.ModelDetailDto;
+import com.enterprise.mdm.modeling.entity.MdmAttribute;
+import com.enterprise.mdm.modeling.entity.MdmDerivedHierarchyLevel;
+import com.enterprise.mdm.modeling.service.DynamicDdlService;
+import com.enterprise.mdm.modeling.service.ModelingService;
+import com.enterprise.mdm.rule.dto.AutoFillChangeDto;
+import com.enterprise.mdm.rule.dto.RuleEvalResultDto;
+import com.enterprise.mdm.rule.service.RuleEngineService;
+import com.enterprise.mdm.version.entity.MdmModelVersion;
+import com.enterprise.mdm.version.enums.VersionStatus;
+import com.enterprise.mdm.version.service.VersionService;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.*;
+
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class ExplorerService {
+
+    private static final DateTimeFormatter TS_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+
+    private final ModelingService modelingService;
+    private final DynamicDdlService ddlService;
+    private final VersionService versionService;
+    private final RuleEngineService ruleEngineService;
+    private final JdbcTemplate jdbcTemplate;
+    private final ObjectMapper objectMapper;
+
+    public PageResult<Map<String, Object>> queryMembers(
+            String modelKey,
+            String entityKey,
+            String versionId,
+            String versionFlag,
+            String keyword,
+            String validationStatus,
+            Boolean includeDeleted,
+            long page,
+            long size) {
+        return queryMembers(modelKey, entityKey, versionId, versionFlag, keyword, validationStatus, includeDeleted, false, page, size);
+    }
+
+    public PageResult<Map<String, Object>> queryMembers(
+            String modelKey,
+            String entityKey,
+            String versionId,
+            String versionFlag,
+            String keyword,
+            String validationStatus,
+            Boolean includeDeleted,
+            Boolean onlyDeleted,
+            long page,
+            long size) {
+        MemberQueryRequest req = new MemberQueryRequest();
+        req.setVersionId(versionId);
+        req.setVersionFlag(versionFlag);
+        req.setKeyword(keyword);
+        req.setValidationStatus(validationStatus);
+        req.setIncludeDeleted(includeDeleted);
+        req.setOnlyDeleted(onlyDeleted);
+        req.setPage(page);
+        req.setSize(size);
+        return queryMembers(modelKey, entityKey, req);
+    }
+
+    public PageResult<Map<String, Object>> queryMembers(
+            String modelKey,
+            String entityKey,
+            MemberQueryRequest req) {
+        String resolvedVersionId = resolveVersion(modelKey, req.getVersionId(), req.getVersionFlag());
+        EntityDetailDto entity = modelingService.getEntityDetail(modelKey, entityKey);
+        String table = IdentifierValidator.requireSafeIdentifier(entity.getTableName(), "物理表");
+
+        Map<String, MdmAttribute> attrByName = buildAttrByName(entity);
+        List<Object> params = new ArrayList<>();
+        String whereSql = buildWhereClause(entity, attrByName, resolvedVersionId, req, params);
+        String orderSql = buildOrderClause(attrByName, req.getSortField(), req.getSortOrder());
+
+        Long total = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM " + table + whereSql, Long.class, params.toArray());
+        long safePage = Math.max(1, req.getPage());
+        long safeSize = Math.min(500, Math.max(1, req.getSize()));
+        long offset = (safePage - 1) * safeSize;
+
+        List<Object> pageParams = new ArrayList<>(params);
+        pageParams.add(safeSize);
+        pageParams.add(offset);
+
+        List<Map<String, Object>> rows = jdbcTemplate.queryForList(
+                "SELECT * FROM " + table + whereSql + orderSql + " LIMIT ? OFFSET ?",
+                pageParams.toArray()
+        );
+
+        Map<String, String> colToAttr = buildColToAttrMap(entity);
+        Map<String, Long> annotationCounts = loadAnnotationCounts(table + "_an", resolvedVersionId, rows);
+        List<Map<String, Object>> records = rows.stream()
+                .map(r -> {
+                    Map<String, Object> mapped = mapRowToFrontend(r, colToAttr);
+                    String code = String.valueOf(r.getOrDefault("code", ""));
+                    mapped.put(MdmConstants.FIELD_ANNOTATION_COUNT, annotationCounts.getOrDefault(code, 0L));
+                    return mapped;
+                })
+                .toList();
+        return new PageResult<>(records, total != null ? total : 0L, safePage, safeSize);
+    }
+
+    public List<String> queryMemberMuids(String modelKey, String entityKey, MemberQueryRequest req) {
+        String resolvedVersionId = resolveVersion(modelKey, req.getVersionId(), req.getVersionFlag());
+        EntityDetailDto entity = modelingService.getEntityDetail(modelKey, entityKey);
+        String table = IdentifierValidator.requireSafeIdentifier(entity.getTableName(), "物理表");
+
+        Map<String, MdmAttribute> attrByName = buildAttrByName(entity);
+        List<Object> params = new ArrayList<>();
+        String whereSql = buildWhereClause(entity, attrByName, resolvedVersionId, req, params);
+        String orderSql = buildOrderClause(attrByName, req.getSortField(), req.getSortOrder());
+        return jdbcTemplate.queryForList(
+                "SELECT muid FROM " + table + whereSql + orderSql,
+                String.class,
+                params.toArray()
+        );
+    }
+
+    /**
+     * 轻量域外键下拉候选列表（自动解析目标模型 Current 版本，支持跨模型引用）
+     */
+    public List<Map<String, Object>> listMemberOptions(
+            String modelKey,
+            String entityKey,
+            String versionId,
+            String versionFlag,
+            String keyword) {
+        String resolvedVersionId = resolveVersion(modelKey, versionId, versionFlag);
+        EntityDetailDto entity = modelingService.getEntityDetail(modelKey, entityKey);
+        String table = IdentifierValidator.requireSafeIdentifier(entity.getTableName(), "物理表");
+
+        StringBuilder sql = new StringBuilder(
+                "SELECT muid, code, name, validation_status FROM " + table +
+                        " WHERE version_id = ? AND is_deleted = FALSE"
+        );
+        List<Object> params = new ArrayList<>();
+        params.add(resolvedVersionId);
+        if (keyword != null && !keyword.isBlank()) {
+            sql.append(" AND (code ILIKE ? OR name ILIKE ?)");
+            String like = "%" + keyword.trim() + "%";
+            params.add(like);
+            params.add(like);
+        }
+        sql.append(" ORDER BY code ASC LIMIT 1000");
+
+        List<Map<String, Object>> rows = jdbcTemplate.queryForList(sql.toString(), params.toArray());
+        List<Map<String, Object>> out = new ArrayList<>(rows.size());
+        for (Map<String, Object> r : rows) {
+            String code = String.valueOf(r.getOrDefault("code", ""));
+            String name = String.valueOf(r.getOrDefault("name", ""));
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("muid", r.get("muid"));
+            item.put("code", code);
+            item.put("name", name);
+            item.put("label", code + " {" + name + "}");
+            item.put("validationStatus", r.get("validation_status"));
+            out.add(item);
+        }
+        return out;
+    }
+
+    /**
+     * 导出符合查询条件或勾选 muid 集合的实体成员 CSV（UTF-8 BOM）
+     */
+    public String exportMembersCsv(String modelKey, String entityKey, MemberQueryRequest req) {
+        String resolvedVersionId = resolveVersion(modelKey, req.getVersionId(), req.getVersionFlag());
+        EntityDetailDto entity = modelingService.getEntityDetail(modelKey, entityKey);
+        String table = IdentifierValidator.requireSafeIdentifier(entity.getTableName(), "物理表");
+
+        Map<String, MdmAttribute> attrByName = buildAttrByName(entity);
+        List<Object> params = new ArrayList<>();
+        String whereSql = buildWhereClause(entity, attrByName, resolvedVersionId, req, params);
+        String orderSql = buildOrderClause(attrByName, req.getSortField(), req.getSortOrder());
+
+        List<Map<String, Object>> rows = jdbcTemplate.queryForList(
+                "SELECT * FROM " + table + whereSql + orderSql + " LIMIT 50000",
+                params.toArray()
+        );
+        Map<String, String> colToAttr = buildColToAttrMap(entity);
+
+        List<MdmAttribute> exportAttrs = new ArrayList<>();
+        for (MdmAttribute a : entity.getAttributes()) {
+            if (!MdmConstants.FIELD_CODE.equals(a.getName()) && !MdmConstants.FIELD_NAME.equals(a.getName())) {
+                exportAttrs.add(a);
+            }
+        }
+
+        StringBuilder sb = new StringBuilder("﻿");
+        List<String> headers = new ArrayList<>(List.of("编码(Code)", "名称(Name)", "成员类型", "校验状态", "启停状态"));
+        for (MdmAttribute a : exportAttrs) {
+            headers.add((a.getLabel() != null && !a.getLabel().isBlank() ? a.getLabel() : a.getName()) + "(" + a.getName() + ")");
+        }
+        sb.append(String.join(",", headers.stream().map(this::csvEsc).toList())).append("\n");
+
+        for (Map<String, Object> row : rows) {
+            Map<String, Object> mapped = mapRowToFrontend(row, colToAttr);
+            List<String> cells = new ArrayList<>();
+            cells.add(csvEsc(mapped.get(MdmConstants.FIELD_CODE)));
+            cells.add(csvEsc(mapped.get(MdmConstants.FIELD_NAME)));
+            cells.add(csvEsc(mapped.get(MdmConstants.FIELD_MEMBER_TYPE)));
+            cells.add(csvEsc(mapped.get(MdmConstants.FIELD_VALIDATION_STATUS)));
+            boolean isAct = !Boolean.FALSE.equals(mapped.get(MdmConstants.FIELD_ACTIVE_STATUS));
+            cells.add(csvEsc(isAct ? "已启用" : "已停用"));
+            for (MdmAttribute a : exportAttrs) {
+                cells.add(csvEsc(mapped.get(a.getName())));
+            }
+            sb.append(String.join(",", cells)).append("\n");
+        }
+        return sb.toString();
+    }
+
+    @Transactional
+    public Map<String, Object> saveMember(String modelKey, String entityKey, String versionId, MemberSaveRequest req) {
+        String resolvedVersionId = resolveVersion(modelKey, versionId, null);
+        versionService.assertVersionWritable(resolvedVersionId);
+        EntityDetailDto entity = modelingService.getEntityDetail(modelKey, entityKey);
+        String table = IdentifierValidator.requireSafeIdentifier(entity.getTableName(), "物理表");
+
+        Map<String, Object> payload = new LinkedHashMap<>();
+        if (req.getAttributes() != null) {
+            payload.putAll(req.getAttributes());
+        }
+        if (req.getCode() != null) payload.put(MdmConstants.FIELD_CODE, req.getCode());
+        if (req.getName() != null) payload.put(MdmConstants.FIELD_NAME, req.getName());
+        if (req.getMuid() != null) payload.put(MdmConstants.FIELD_MEMBER_MUID, req.getMuid());
+        if (req.getActiveStatus() != null) payload.put(MdmConstants.FIELD_ACTIVE_STATUS, req.getActiveStatus());
+
+        String code = String.valueOf(payload.getOrDefault(MdmConstants.FIELD_CODE, "")).trim();
+        String name = String.valueOf(payload.getOrDefault(MdmConstants.FIELD_NAME, "")).trim();
+        if (code.isEmpty() || name.isEmpty()) {
+            throw new MdmException(400, "成员编码(Code)与名称(Name)不能为空");
+        }
+
+        boolean isCreateMode = "CREATE".equalsIgnoreCase(req.getMode());
+
+        // 查找现有记录（按 muid 或 code）
+        Map<String, Object> existingDb = findMemberRow(table, resolvedVersionId, req.getMuid(), code);
+        if (isCreateMode && existingDb != null) {
+            throw new MdmException(400, "成员编码 [" + code + "] 已存在，不可重复新增");
+        }
+
+        Map<String, String> colToAttr = buildColToAttrMap(entity);
+        Map<String, Object> beforeMap = existingDb != null ? mapRowToFrontend(existingDb, colToAttr) : null;
+
+        if (beforeMap != null) {
+            Map<String, Object> merged = new LinkedHashMap<>(beforeMap);
+            merged.putAll(payload);
+            payload = merged;
+        }
+
+        // 执行 LiteFlow + Aviator 动态规则校验与自动清洗补齐
+        List<Map<String, Object>> peers = ruleEngineService.loadActiveMembers(entity, resolvedVersionId);
+        RuleEvalResultDto eval = ruleEngineService.evaluateRecord(modelKey, entityKey, resolvedVersionId, payload, peers);
+
+        if (eval.getBlockCount() > 0) {
+            return Map.of(
+                    "saved", false,
+                    "validationStatus", eval.getValidationStatus(),
+                    "issues", eval.getIssues(),
+                    "autoFillChanges", eval.getAutoFillChanges()
+            );
+        }
+
+        Map<String, Object> finalData = new LinkedHashMap<>(eval.getRecord());
+        String finalCode = String.valueOf(finalData.get(MdmConstants.FIELD_CODE)).trim();
+        String finalName = String.valueOf(finalData.get(MdmConstants.FIELD_NAME)).trim();
+        if (existingDb == null && !finalCode.equals(code)) {
+            Map<String, Object> byFinalCode = findMemberRow(table, resolvedVersionId, null, finalCode);
+            if (byFinalCode != null) {
+                if (isCreateMode) {
+                    throw new MdmException(400, "自动补齐后的成员编码 [" + finalCode + "] 已存在，不可重复新增");
+                }
+                existingDb = byFinalCode;
+                beforeMap = mapRowToFrontend(existingDb, colToAttr);
+                Map<String, Object> merged = new LinkedHashMap<>(beforeMap);
+                merged.putAll(finalData);
+                finalData = merged;
+            }
+        }
+        String operator = (req.getOperator() != null && !req.getOperator().isBlank()) ? req.getOperator() : "admin";
+        String inputStatus = req.getInputStatus() != null ? req.getInputStatus() : MdmConstants.INPUT_PUBLISHED;
+        boolean activeStatus = !Boolean.FALSE.equals(finalData.get(MdmConstants.FIELD_ACTIVE_STATUS));
+        String issuesJson = writeJson(eval.getIssues());
+
+        if (existingDb == null) {
+            String muid = UUID.randomUUID().toString();
+            long revId = System.currentTimeMillis() % 1000000L;
+
+            List<String> cols = new ArrayList<>(List.of(
+                    "muid", "version_id", "code", "name", "member_type",
+                    "validation_status", "input_status", "revision_id",
+                    "validation_issues", "active_status", "is_deleted", "created_by", "updated_by"
+            ));
+            List<String> placeholders = new ArrayList<>(List.of(
+                    "?", "?", "?", "?", "?", "?", "?", "?", "?::jsonb", "?", "FALSE", "?", "?"
+            ));
+            List<Object> values = new ArrayList<>(List.of(
+                    muid, resolvedVersionId, finalCode, finalName,
+                    req.getMemberType() != null ? req.getMemberType() : "Leaf",
+                    eval.getValidationStatus(), inputStatus, revId,
+                    issuesJson, activeStatus, operator, operator
+            ));
+
+            for (MdmAttribute attr : entity.getAttributes()) {
+                String col = ddlService.resolveColumnName(attr);
+                if (ddlService.isSystemReservedColumn(col)) continue;
+                if (finalData.containsKey(attr.getName())) {
+                    cols.add(col);
+                    placeholders.add("?");
+                    values.add(convertPgValue(finalData.get(attr.getName()), attr));
+                }
+            }
+
+            String sql = "INSERT INTO " + table + " (" + String.join(", ", cols) + ") VALUES (" + String.join(", ", placeholders) + ")";
+            jdbcTemplate.update(sql, values.toArray());
+
+            if (Boolean.TRUE.equals(entity.getAuditLog())) {
+                recordTransaction(table + "_tr", resolvedVersionId, finalCode, finalName, "CREATE", operator, revId,
+                        List.of(Map.of("field", "Code", "label", "成员编码", "oldValue", "", "newValue", finalCode)),
+                        null);
+            }
+            refreshVersionRecordCount(modelKey, resolvedVersionId);
+            versionService.markVersionAwaitingRevalidation(resolvedVersionId);
+
+            Map<String, Object> savedRow = mapRowToFrontend(findMemberRow(table, resolvedVersionId, muid, finalCode), colToAttr);
+            savedRow.put(MdmConstants.FIELD_ANNOTATION_COUNT, 0L);
+            return Map.of(
+                    "saved", true,
+                    "record", savedRow,
+                    "validationStatus", eval.getValidationStatus(),
+                    "issues", eval.getIssues(),
+                    "autoFillChanges", eval.getAutoFillChanges()
+            );
+        } else {
+            String muid = String.valueOf(existingDb.get("muid"));
+            long nextRev = ((Number) existingDb.getOrDefault("revision_id", 1L)).longValue() + 1;
+            String memberType = req.getMemberType() != null
+                    ? req.getMemberType()
+                    : String.valueOf(existingDb.getOrDefault("member_type", "Leaf"));
+
+            List<String> setClauses = new ArrayList<>(List.of(
+                    "code = ?", "name = ?", "member_type = ?", "validation_status = ?", "input_status = ?",
+                    "active_status = ?", "revision_id = ?", "validation_issues = ?::jsonb", "updated_by = ?", "updated_at = CURRENT_TIMESTAMP"
+            ));
+            List<Object> values = new ArrayList<>(List.of(
+                    finalCode, finalName, memberType, eval.getValidationStatus(), inputStatus, activeStatus, nextRev, issuesJson, operator
+            ));
+
+            for (MdmAttribute attr : entity.getAttributes()) {
+                String col = ddlService.resolveColumnName(attr);
+                if (ddlService.isSystemReservedColumn(col)) continue;
+                if (finalData.containsKey(attr.getName())) {
+                    setClauses.add(col + " = ?");
+                    values.add(convertPgValue(finalData.get(attr.getName()), attr));
+                }
+            }
+            values.add(resolvedVersionId);
+            values.add(muid);
+
+            jdbcTemplate.update(
+                    "UPDATE " + table + " SET " + String.join(", ", setClauses) + " WHERE version_id = ? AND muid = ?",
+                    values.toArray()
+            );
+
+            if (Boolean.TRUE.equals(entity.getAuditLog()) && beforeMap != null) {
+                List<Map<String, Object>> diffs = computeDiffs(entity, beforeMap, finalData);
+                if (!diffs.isEmpty()) {
+                    recordTransaction(table + "_tr", resolvedVersionId, finalCode, finalName, "UPDATE", operator, nextRev, diffs, beforeMap);
+                }
+            }
+            versionService.markVersionAwaitingRevalidation(resolvedVersionId);
+
+            Map<String, Object> dbAfter = findMemberRow(table, resolvedVersionId, muid, finalCode);
+            Map<String, Object> savedRow = mapRowToFrontend(dbAfter, colToAttr);
+            Map<String, Long> annCnt = loadAnnotationCounts(table + "_an", resolvedVersionId, List.of(dbAfter));
+            savedRow.put(MdmConstants.FIELD_ANNOTATION_COUNT, annCnt.getOrDefault(finalCode, 0L));
+            return Map.of(
+                    "saved", true,
+                    "record", savedRow,
+                    "validationStatus", eval.getValidationStatus(),
+                    "issues", eval.getIssues(),
+                    "autoFillChanges", eval.getAutoFillChanges()
+            );
+        }
+    }
+
+    /**
+     * 单条成员实时重算规则校验（用于成员抽屉“立即重算校验”按钮）
+     */
+    @Transactional
+    public Map<String, Object> revalidateSingleMember(
+            String modelKey,
+            String entityKey,
+            String versionId,
+            String muid,
+            String operator) {
+        String resolvedVersionId = resolveVersion(modelKey, versionId, null);
+        MdmModelVersion ver = versionService.requireVersion(resolvedVersionId);
+        if (VersionStatus.Committed.name().equals(ver.getStatus())) {
+            throw new MdmException(409, "版本 [" + ver.getName() + "] 已永久冻结(Committed)，不可重新校验改写状态");
+        }
+        EntityDetailDto entity = modelingService.getEntityDetail(modelKey, entityKey);
+        String table = IdentifierValidator.requireSafeIdentifier(entity.getTableName(), "物理表");
+        Map<String, Object> dbRow = findMemberRow(table, resolvedVersionId, muid, null);
+        if (dbRow == null) {
+            throw new MdmException(404, "未找到指定成员: " + muid);
+        }
+
+        Map<String, String> colToAttr = buildColToAttrMap(entity);
+        Map<String, MdmAttribute> attrByName = buildAttrByName(entity);
+        Map<String, Object> record = mapRowToFrontend(dbRow, colToAttr);
+        List<Map<String, Object>> peers = ruleEngineService.loadActiveMembers(entity, resolvedVersionId);
+
+        RuleEvalResultDto eval = ruleEngineService.evaluateRecord(modelKey, entityKey, resolvedVersionId, record, peers);
+        List<String> setClauses = new ArrayList<>();
+        List<Object> params = new ArrayList<>();
+        setClauses.add("validation_status = ?");
+        params.add(eval.getValidationStatus());
+        setClauses.add("validation_issues = ?::jsonb");
+        params.add(writeJson(eval.getIssues()));
+        setClauses.add("updated_by = ?");
+        params.add((operator != null && !operator.isBlank()) ? operator : "admin");
+        setClauses.add("updated_at = CURRENT_TIMESTAMP");
+
+        // Open 状态下允许将模式 D 自动清洗值同步写回物理表
+        if (VersionStatus.Open.name().equals(ver.getStatus())
+                && eval.getAutoFillChanges() != null && !eval.getAutoFillChanges().isEmpty()) {
+            Set<String> updatedCols = new HashSet<>();
+            for (AutoFillChangeDto chg : eval.getAutoFillChanges()) {
+                String f = chg.getField();
+                Object nv = eval.getRecord().get(f);
+                if (MdmConstants.FIELD_CODE.equals(f) && updatedCols.add("code")) {
+                    setClauses.add("code = ?");
+                    params.add(nv == null ? "" : String.valueOf(nv));
+                } else if (MdmConstants.FIELD_NAME.equals(f) && updatedCols.add("name")) {
+                    setClauses.add("name = ?");
+                    params.add(nv == null ? "" : String.valueOf(nv));
+                } else {
+                    MdmAttribute attr = attrByName.get(f);
+                    if (attr != null) {
+                        String col = ddlService.resolveColumnName(attr);
+                        if (!ddlService.isSystemReservedColumn(col) && updatedCols.add(col)) {
+                            setClauses.add(col + " = ?");
+                            params.add(convertPgValue(nv, attr));
+                        }
+                    }
+                }
+            }
+        }
+
+        params.add(resolvedVersionId);
+        params.add(muid);
+        jdbcTemplate.update(
+                "UPDATE " + table + " SET " + String.join(", ", setClauses) + " WHERE version_id = ? AND muid = ?",
+                params.toArray()
+        );
+
+        Map<String, Object> updatedDb = findMemberRow(table, resolvedVersionId, muid, null);
+        Map<String, Object> updatedRow = mapRowToFrontend(updatedDb, colToAttr);
+        Map<String, Long> annCnt = loadAnnotationCounts(table + "_an", resolvedVersionId, List.of(updatedDb));
+        updatedRow.put(MdmConstants.FIELD_ANNOTATION_COUNT, annCnt.getOrDefault(String.valueOf(updatedDb.get("code")), 0L));
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("record", updatedRow);
+        out.put("validationStatus", eval.getValidationStatus());
+        out.put("issues", eval.getIssues());
+        out.put("autoFillChanges", eval.getAutoFillChanges());
+        return out;
+    }
+
+    @Transactional
+    public void setMemberDeleted(String modelKey, String entityKey, String versionId, String muid, boolean deleted, String operator) {
+        String resolvedVersionId = resolveVersion(modelKey, versionId, null);
+        versionService.assertVersionWritable(resolvedVersionId);
+        EntityDetailDto entity = modelingService.getEntityDetail(modelKey, entityKey);
+        String table = IdentifierValidator.requireSafeIdentifier(entity.getTableName(), "物理表");
+        Map<String, Object> row = findMemberRow(table, resolvedVersionId, muid, null);
+        if (row == null) {
+            throw new MdmException(404, "未找到指定成员: " + muid);
+        }
+        String op = (operator != null && !operator.isBlank()) ? operator : "admin";
+        long nextRev = ((Number) row.getOrDefault("revision_id", 1L)).longValue() + 1;
+        jdbcTemplate.update(
+                "UPDATE " + table + " SET is_deleted = ?, revision_id = ?, updated_by = ?, updated_at = CURRENT_TIMESTAMP WHERE version_id = ? AND muid = ?",
+                deleted, nextRev, op, resolvedVersionId, muid
+        );
+        if (Boolean.TRUE.equals(entity.getAuditLog())) {
+            String code = String.valueOf(row.get("code"));
+            String name = String.valueOf(row.get("name"));
+            recordTransaction(table + "_tr", resolvedVersionId, code, name,
+                    deleted ? "SOFT_DELETE" : "RESTORE", op, nextRev,
+                    List.of(Map.of("field", "isDeleted", "label", "删除状态",
+                            "oldValue", String.valueOf(!deleted), "newValue", String.valueOf(deleted))),
+                    null);
+        }
+        refreshVersionRecordCount(modelKey, resolvedVersionId);
+        versionService.markVersionAwaitingRevalidation(resolvedVersionId);
+    }
+
+    @Transactional
+    public Map<String, Object> batchSetMemberDeleted(
+            String modelKey,
+            String entityKey,
+            String versionId,
+            List<String> muids,
+            boolean deleted,
+            String operator) {
+        if (muids == null || muids.isEmpty()) {
+            throw new MdmException(400, "请选择至少一条成员记录");
+        }
+        String resolvedVersionId = resolveVersion(modelKey, versionId, null);
+        versionService.assertVersionWritable(resolvedVersionId);
+        EntityDetailDto entity = modelingService.getEntityDetail(modelKey, entityKey);
+        String table = IdentifierValidator.requireSafeIdentifier(entity.getTableName(), "物理表");
+        String op = (operator != null && !operator.isBlank()) ? operator : "admin";
+
+        int updated = 0;
+        for (String muid : muids) {
+            if (muid == null || muid.isBlank()) continue;
+            Map<String, Object> row = findMemberRow(table, resolvedVersionId, muid, null);
+            if (row == null) continue;
+            long nextRev = ((Number) row.getOrDefault("revision_id", 1L)).longValue() + 1;
+            jdbcTemplate.update(
+                    "UPDATE " + table + " SET is_deleted = ?, revision_id = ?, updated_by = ?, updated_at = CURRENT_TIMESTAMP WHERE version_id = ? AND muid = ?",
+                    deleted, nextRev, op, resolvedVersionId, muid
+            );
+            if (Boolean.TRUE.equals(entity.getAuditLog())) {
+                recordTransaction(table + "_tr", resolvedVersionId,
+                        String.valueOf(row.get("code")), String.valueOf(row.get("name")),
+                        deleted ? "SOFT_DELETE" : "RESTORE", op, nextRev,
+                        List.of(Map.of("field", "isDeleted", "label", "删除状态",
+                                "oldValue", String.valueOf(!deleted), "newValue", String.valueOf(deleted))),
+                        null);
+            }
+            updated++;
+        }
+        refreshVersionRecordCount(modelKey, resolvedVersionId);
+        versionService.markVersionAwaitingRevalidation(resolvedVersionId);
+        return Map.of("updatedCount", updated, "deleted", deleted);
+    }
+
+    @Transactional
+    public void setMemberActiveStatus(String modelKey, String entityKey, String versionId, String muid, boolean active, String operator) {
+        String resolvedVersionId = resolveVersion(modelKey, versionId, null);
+        versionService.assertVersionWritable(resolvedVersionId);
+        EntityDetailDto entity = modelingService.getEntityDetail(modelKey, entityKey);
+        String table = IdentifierValidator.requireSafeIdentifier(entity.getTableName(), "物理表");
+        Map<String, Object> row = findMemberRow(table, resolvedVersionId, muid, null);
+        if (row == null) {
+            throw new MdmException(404, "未找到指定成员: " + muid);
+        }
+        boolean oldActive = !Boolean.FALSE.equals(row.get("active_status"));
+        if (oldActive == active) return;
+        String op = (operator != null && !operator.isBlank()) ? operator : "admin";
+        long nextRev = ((Number) row.getOrDefault("revision_id", 1L)).longValue() + 1;
+        jdbcTemplate.update(
+                "UPDATE " + table + " SET active_status = ?, revision_id = ?, updated_by = ?, updated_at = CURRENT_TIMESTAMP WHERE version_id = ? AND muid = ?",
+                active, nextRev, op, resolvedVersionId, muid
+        );
+        if (Boolean.TRUE.equals(entity.getAuditLog())) {
+            recordTransaction(table + "_tr", resolvedVersionId,
+                    String.valueOf(row.get("code")), String.valueOf(row.get("name")),
+                    "UPDATE", op, nextRev,
+                    List.of(Map.of("field", MdmConstants.FIELD_ACTIVE_STATUS, "label", "启停状态",
+                            "oldValue", oldActive ? "已启用" : "已停用",
+                            "newValue", active ? "已启用" : "已停用")),
+                    null);
+        }
+        versionService.markVersionAwaitingRevalidation(resolvedVersionId);
+    }
+
+    @Transactional
+    public Map<String, Object> batchSetMemberActiveStatus(
+            String modelKey,
+            String entityKey,
+            String versionId,
+            List<String> muids,
+            boolean active,
+            String operator) {
+        if (muids == null || muids.isEmpty()) {
+            throw new MdmException(400, "请选择至少一条成员记录");
+        }
+        String resolvedVersionId = resolveVersion(modelKey, versionId, null);
+        versionService.assertVersionWritable(resolvedVersionId);
+        EntityDetailDto entity = modelingService.getEntityDetail(modelKey, entityKey);
+        String table = IdentifierValidator.requireSafeIdentifier(entity.getTableName(), "物理表");
+        String op = (operator != null && !operator.isBlank()) ? operator : "admin";
+        int updated = 0;
+        for (String muid : muids) {
+            if (muid == null || muid.isBlank()) continue;
+            Map<String, Object> row = findMemberRow(table, resolvedVersionId, muid, null);
+            if (row == null) continue;
+            boolean oldActive = !Boolean.FALSE.equals(row.get("active_status"));
+            if (oldActive == active) continue;
+            long nextRev = ((Number) row.getOrDefault("revision_id", 1L)).longValue() + 1;
+            jdbcTemplate.update(
+                    "UPDATE " + table + " SET active_status = ?, revision_id = ?, updated_by = ?, updated_at = CURRENT_TIMESTAMP WHERE version_id = ? AND muid = ?",
+                    active, nextRev, op, resolvedVersionId, muid
+            );
+            if (Boolean.TRUE.equals(entity.getAuditLog())) {
+                recordTransaction(table + "_tr", resolvedVersionId,
+                        String.valueOf(row.get("code")), String.valueOf(row.get("name")),
+                        "UPDATE", op, nextRev,
+                        List.of(Map.of("field", MdmConstants.FIELD_ACTIVE_STATUS, "label", "启停状态",
+                                "oldValue", oldActive ? "已启用" : "已停用",
+                                "newValue", active ? "已启用" : "已停用")),
+                        null);
+            }
+            updated++;
+        }
+        versionService.markVersionAwaitingRevalidation(resolvedVersionId);
+        return Map.of("updatedCount", updated, "active", active);
+    }
+
+    public List<Map<String, Object>> listAnnotations(String modelKey, String entityKey, String versionId, String memberCode) {
+        String resolvedVersionId = resolveVersion(modelKey, versionId, null);
+        EntityDetailDto entity = modelingService.getEntityDetail(modelKey, entityKey);
+        String anTable = IdentifierValidator.requireSafeIdentifier(entity.getTableName() + "_an", "批注表");
+        return jdbcTemplate.queryForList(
+                "SELECT id, member_code AS \"memberCode\", author, role, content, timestamp, tag FROM " + anTable +
+                        " WHERE version_id = ? AND member_code = ? ORDER BY timestamp DESC",
+                resolvedVersionId, memberCode
+        );
+    }
+
+    @Transactional
+    public Map<String, Object> addAnnotation(String modelKey, String entityKey, String versionId, Map<String, String> body) {
+        String resolvedVersionId = resolveVersion(modelKey, versionId, null);
+        EntityDetailDto entity = modelingService.getEntityDetail(modelKey, entityKey);
+        String anTable = IdentifierValidator.requireSafeIdentifier(entity.getTableName() + "_an", "批注表");
+        String id = "ann-" + UUID.randomUUID().toString().substring(0, 8);
+        String memberCode = body.get("memberCode");
+        String author = body.getOrDefault("author", "admin");
+        String role = body.getOrDefault("role", "数据管理员");
+        String content = body.get("content");
+        if (content == null || content.isBlank()) {
+            throw new MdmException(400, "批注内容不能为空");
+        }
+        String tag = body.getOrDefault("tag", "业务备注");
+        String ts = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"));
+
+        jdbcTemplate.update(
+                "INSERT INTO " + anTable + " (id, version_id, member_code, author, role, content, timestamp, tag) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                id, resolvedVersionId, memberCode, author, role, content, ts, tag
+        );
+        return Map.of("id", id, "memberCode", memberCode, "author", author, "role", role, "content", content, "timestamp", ts, "tag", tag);
+    }
+
+    public List<Map<String, Object>> listTransactions(String modelKey, String entityKey, String versionId, String memberCode) {
+        String resolvedVersionId = resolveVersion(modelKey, versionId, null);
+        EntityDetailDto entity = modelingService.getEntityDetail(modelKey, entityKey);
+        String trTable = IdentifierValidator.requireSafeIdentifier(entity.getTableName() + "_tr", "事务表");
+        String sql = "SELECT id, member_code AS \"memberCode\", member_name AS \"memberName\", action, operator, timestamp, " +
+                "revision_id AS \"revisionId\", diffs::text AS diffs, (snapshot_before IS NOT NULL) AS \"canRollback\" FROM " + trTable +
+                " WHERE version_id = ?" + (memberCode != null && !memberCode.isBlank() ? " AND member_code = ?" : "") +
+                " ORDER BY timestamp DESC LIMIT 200";
+        List<Map<String, Object>> rows = (memberCode != null && !memberCode.isBlank())
+                ? jdbcTemplate.queryForList(sql, resolvedVersionId, memberCode)
+                : jdbcTemplate.queryForList(sql, resolvedVersionId);
+        for (Map<String, Object> r : rows) {
+            Object d = r.get("diffs");
+            if (d instanceof String s) {
+                try {
+                    r.put("diffs", objectMapper.readValue(s, new TypeReference<List<Map<String, Object>>>() {}));
+                } catch (Exception ignored) {}
+            }
+        }
+        return rows;
+    }
+
+    /**
+     * 单条成员事务一键撤销回滚（基于 _tr.snapshot_before 恢复变更前快照并记入 ROLLBACK 审计日志）
+     */
+    @Transactional
+    public Map<String, Object> rollbackTransaction(
+            String modelKey,
+            String entityKey,
+            String versionId,
+            String txId,
+            String operator) {
+        String resolvedVersionId = resolveVersion(modelKey, versionId, null);
+        versionService.assertVersionWritable(resolvedVersionId);
+        EntityDetailDto entity = modelingService.getEntityDetail(modelKey, entityKey);
+        String table = IdentifierValidator.requireSafeIdentifier(entity.getTableName(), "物理表");
+        String trTable = IdentifierValidator.requireSafeIdentifier(table + "_tr", "事务表");
+
+        List<Map<String, Object>> txList = jdbcTemplate.queryForList(
+                "SELECT id, member_code, member_name, action, snapshot_before::text AS snapshot_before FROM " + trTable +
+                        " WHERE id = ? AND version_id = ?",
+                txId, resolvedVersionId
+        );
+        if (txList.isEmpty()) {
+            throw new MdmException(404, "事务记录不存在: " + txId);
+        }
+        Map<String, Object> tx = txList.get(0);
+        Object snapRaw = tx.get("snapshot_before");
+        if (snapRaw == null || String.valueOf(snapRaw).isBlank()) {
+            throw new MdmException(400, "该事务 (" + tx.get("action") + ") 不包含变更前快照，不支持回滚");
+        }
+
+        Map<String, Object> snapshot;
+        try {
+            snapshot = objectMapper.readValue(String.valueOf(snapRaw), new TypeReference<>() {});
+        } catch (Exception e) {
+            throw new MdmException(500, "解析事务快照失败: " + e.getMessage());
+        }
+
+        String muid = snapshot.get(MdmConstants.FIELD_MEMBER_MUID) != null
+                ? String.valueOf(snapshot.get(MdmConstants.FIELD_MEMBER_MUID)) : null;
+        String snapCode = String.valueOf(snapshot.getOrDefault(MdmConstants.FIELD_CODE, tx.get("member_code")));
+        Map<String, Object> currentDb = findMemberRow(table, resolvedVersionId, muid, snapCode);
+        if (currentDb == null) {
+            throw new MdmException(404, "目标成员已不存在，无法回滚: " + snapCode);
+        }
+
+        Map<String, String> colToAttr = buildColToAttrMap(entity);
+        Map<String, Object> currentFrontend = mapRowToFrontend(currentDb, colToAttr);
+
+        String op = (operator != null && !operator.isBlank()) ? operator : "admin";
+        long nextRev = ((Number) currentDb.getOrDefault("revision_id", 1L)).longValue() + 1;
+        String restoredCode = String.valueOf(snapshot.getOrDefault(MdmConstants.FIELD_CODE, currentDb.get("code")));
+        String restoredName = String.valueOf(snapshot.getOrDefault(MdmConstants.FIELD_NAME, currentDb.get("name")));
+        String restoredType = String.valueOf(snapshot.getOrDefault(MdmConstants.FIELD_MEMBER_TYPE, currentDb.get("member_type")));
+        String restoredInput = String.valueOf(snapshot.getOrDefault(MdmConstants.FIELD_INPUT_STATUS, currentDb.get("input_status")));
+
+        List<Map<String, Object>> peers = ruleEngineService.loadActiveMembers(entity, resolvedVersionId);
+        RuleEvalResultDto eval = ruleEngineService.evaluateRecord(modelKey, entityKey, resolvedVersionId, snapshot, peers);
+
+        List<String> setClauses = new ArrayList<>(List.of(
+                "code = ?", "name = ?", "member_type = ?", "input_status = ?",
+                "validation_status = ?", "validation_issues = ?::jsonb",
+                "revision_id = ?", "updated_by = ?", "updated_at = CURRENT_TIMESTAMP"
+        ));
+        List<Object> params = new ArrayList<>(List.of(
+                restoredCode, restoredName, restoredType, restoredInput,
+                eval.getValidationStatus(), writeJson(eval.getIssues()), nextRev, op
+        ));
+
+        for (MdmAttribute attr : entity.getAttributes()) {
+            String col = ddlService.resolveColumnName(attr);
+            if (ddlService.isSystemReservedColumn(col)) continue;
+            if (snapshot.containsKey(attr.getName())) {
+                setClauses.add(col + " = ?");
+                params.add(convertPgValue(snapshot.get(attr.getName()), attr));
+            }
+        }
+        String targetMuid = String.valueOf(currentDb.get("muid"));
+        params.add(resolvedVersionId);
+        params.add(targetMuid);
+
+        jdbcTemplate.update(
+                "UPDATE " + table + " SET " + String.join(", ", setClauses) + " WHERE version_id = ? AND muid = ?",
+                params.toArray()
+        );
+
+        List<Map<String, Object>> diffs = computeDiffs(entity, currentFrontend, snapshot);
+        recordTransaction(trTable, resolvedVersionId, restoredCode, restoredName, "ROLLBACK", op, nextRev, diffs, currentFrontend);
+        versionService.markVersionAwaitingRevalidation(resolvedVersionId);
+
+        Map<String, Object> restoredRow = mapRowToFrontend(findMemberRow(table, resolvedVersionId, targetMuid, restoredCode), colToAttr);
+        return Map.of(
+                "rolledBack", true,
+                "sourceTxId", txId,
+                "record", restoredRow,
+                "validationStatus", eval.getValidationStatus(),
+                "diffs", diffs
+        );
+    }
+
+    public List<Map<String, Object>> buildDerivedHierarchyTree(String modelKey, String hierarchyId, String versionId) {
+        return buildDerivedHierarchyTree(modelKey, hierarchyId, versionId, null);
+    }
+
+    /**
+     * 构建模型派生层级树（支持任意多级的外键派生链、leafCodes 聚合、displayName、isLeaf 与未分类兜底组）
+     */
+    public List<Map<String, Object>> buildDerivedHierarchyTree(
+            String modelKey,
+            String hierarchyId,
+            String versionId,
+            Integer limit) {
+        String resolvedVersionId = resolveVersion(modelKey, versionId, null);
+        ModelDetailDto model = modelingService.getModelDetail(modelKey);
+        ModelDetailDto.DerivedHierarchyDto hierarchy = model.getDerivedHierarchies().stream()
+                .filter(h -> hierarchyId.equals(h.getId()) || hierarchyId.equals(h.getCode()))
+                .findFirst()
+                .orElseThrow(() -> new MdmException(404, "派生层级不存在: " + hierarchyId));
+
+        List<MdmDerivedHierarchyLevel> levels = hierarchy.getLevels();
+        if (levels == null || levels.isEmpty()) {
+            return List.of();
+        }
+
+        // 加载每一层的活跃成员
+        Map<String, List<Map<String, Object>>> entityRecords = new HashMap<>();
+        for (MdmDerivedHierarchyLevel lvl : levels) {
+            EntityDetailDto ent = modelingService.getEntityDetail(modelKey, lvl.getEntityKey());
+            entityRecords.put(lvl.getEntityKey(), ruleEngineService.loadActiveMembers(ent, resolvedVersionId));
+        }
+
+        Set<String> matchedLeafCodes = new HashSet<>();
+        List<Map<String, Object>> tree = buildTreeRecursive(levels, 0, null, entityRecords, matchedLeafCodes, limit);
+
+        // 若启用空引用兜底分组（anchorNullRecursions），将未匹配到任何父节点的末级叶成员归入“未分类”虚拟节点
+        if (Boolean.TRUE.equals(hierarchy.getAnchorNullRecursions()) && levels.size() >= 2) {
+            MdmDerivedHierarchyLevel leafLevel = levels.get(levels.size() - 1);
+            List<Map<String, Object>> leafRows = entityRecords.getOrDefault(leafLevel.getEntityKey(), List.of());
+            List<Map<String, Object>> orphanNodes = new ArrayList<>();
+            List<String> orphanCodes = new ArrayList<>();
+            for (Map<String, Object> row : leafRows) {
+                String code = String.valueOf(row.get(MdmConstants.FIELD_CODE));
+                if (!matchedLeafCodes.contains(code)) {
+                    orphanCodes.add(code);
+                    if (limit == null || limit <= 0 || orphanNodes.size() < limit) {
+                        String name = String.valueOf(row.get(MdmConstants.FIELD_NAME));
+                        Map<String, Object> leaf = new LinkedHashMap<>();
+                        leaf.put("key", leafLevel.getEntityKey() + ":" + code);
+                        leaf.put("code", code);
+                        leaf.put("name", name);
+                        leaf.put("displayName", code + " {" + name + "}");
+                        leaf.put("title", code + " - " + name);
+                        leaf.put("entityKey", leafLevel.getEntityKey());
+                        leaf.put("level", leafLevel.getLevelNo());
+                        leaf.put("muid", row.get(MdmConstants.FIELD_MEMBER_MUID));
+                        leaf.put("isLeaf", true);
+                        leaf.put("leafCodes", List.of(code));
+                        orphanNodes.add(leaf);
+                    }
+                }
+            }
+            if (!orphanCodes.isEmpty()) {
+                Map<String, Object> uncat = new LinkedHashMap<>();
+                uncat.put("key", "__UNCLASSIFIED__");
+                uncat.put("code", "__UNCLASSIFIED__");
+                uncat.put("name", "未分类成员");
+                uncat.put("displayName", "未分类 (" + orphanCodes.size() + ")");
+                uncat.put("title", "未分类 (" + orphanCodes.size() + ")");
+                uncat.put("entityKey", levels.get(0).getEntityKey());
+                uncat.put("level", 1);
+                uncat.put("isLeaf", false);
+                uncat.put("leafCodes", orphanCodes);
+                uncat.put("children", orphanNodes);
+                tree.add(uncat);
+            }
+        }
+        return tree;
+    }
+
+    private List<Map<String, Object>> buildTreeRecursive(
+            List<MdmDerivedHierarchyLevel> levels,
+            int levelIdx,
+            String parentCode,
+            Map<String, List<Map<String, Object>>> entityRecords,
+            Set<String> matchedLeafCodes,
+            Integer limit) {
+        if (levelIdx >= levels.size()) return List.of();
+        MdmDerivedHierarchyLevel cur = levels.get(levelIdx);
+        boolean isLastLevel = (levelIdx == levels.size() - 1);
+        List<Map<String, Object>> rows = entityRecords.getOrDefault(cur.getEntityKey(), List.of());
+
+        List<Map<String, Object>> nodes = new ArrayList<>();
+        for (Map<String, Object> row : rows) {
+            if (levelIdx > 0 && cur.getForeignKeyAttr() != null) {
+                String fkClean = MaskingUtil.extractCleanValue(row.get(cur.getForeignKeyAttr()));
+                if (!Objects.equals(fkClean, parentCode)) {
+                    continue;
+                }
+            }
+            String code = String.valueOf(row.get(MdmConstants.FIELD_CODE));
+            String name = String.valueOf(row.get(MdmConstants.FIELD_NAME));
+            if (isLastLevel) {
+                matchedLeafCodes.add(code);
+            }
+            if (isLastLevel && limit != null && limit > 0 && nodes.size() >= limit) {
+                continue;
+            }
+
+            Map<String, Object> node = new LinkedHashMap<>();
+            node.put("key", cur.getEntityKey() + ":" + code);
+            node.put("code", code);
+            node.put("name", name);
+            node.put("displayName", code + " {" + name + "}");
+            node.put("title", code + " - " + name);
+            node.put("entityKey", cur.getEntityKey());
+            node.put("level", cur.getLevelNo());
+            node.put("muid", row.get(MdmConstants.FIELD_MEMBER_MUID));
+            node.put("isLeaf", isLastLevel);
+
+            if (isLastLevel) {
+                node.put("leafCodes", List.of(code));
+            } else {
+                List<Map<String, Object>> children = buildTreeRecursive(
+                        levels, levelIdx + 1, code, entityRecords, matchedLeafCodes, limit
+                );
+                List<String> aggLeafCodes = new ArrayList<>();
+                for (Map<String, Object> ch : children) {
+                    Object lc = ch.get("leafCodes");
+                    if (lc instanceof List<?> list) {
+                        for (Object item : list) aggLeafCodes.add(String.valueOf(item));
+                    }
+                }
+                node.put("leafCodes", aggLeafCodes);
+                if (!children.isEmpty()) {
+                    node.put("children", children);
+                }
+            }
+            nodes.add(node);
+        }
+        return nodes;
+    }
+
+    private String buildWhereClause(
+            EntityDetailDto entity,
+            Map<String, MdmAttribute> attrByName,
+            String resolvedVersionId,
+            MemberQueryRequest req,
+            List<Object> params) {
+        StringBuilder where = new StringBuilder(" WHERE version_id = ?");
+        params.add(resolvedVersionId);
+
+        if (Boolean.TRUE.equals(req.getOnlyDeleted())) {
+            where.append(" AND is_deleted = TRUE");
+        } else if (!Boolean.TRUE.equals(req.getIncludeDeleted())) {
+            where.append(" AND is_deleted = FALSE");
+        }
+
+        if (req.getValidationStatus() != null && !req.getValidationStatus().isBlank()
+                && !"ALL".equalsIgnoreCase(req.getValidationStatus())) {
+            where.append(" AND validation_status = ?");
+            params.add(req.getValidationStatus());
+        }
+
+        if (req.getActiveStatus() != null) {
+            where.append(" AND active_status = ?");
+            params.add(req.getActiveStatus());
+        }
+
+        if (req.getCodes() != null && !req.getCodes().isEmpty()) {
+            String placeholders = String.join(", ", Collections.nCopies(req.getCodes().size(), "?"));
+            where.append(" AND code IN (").append(placeholders).append(")");
+            params.addAll(req.getCodes());
+        }
+
+        if (req.getMuids() != null && !req.getMuids().isEmpty()) {
+            String placeholders = String.join(", ", Collections.nCopies(req.getMuids().size(), "?"));
+            where.append(" AND muid IN (").append(placeholders).append(")");
+            params.addAll(req.getMuids());
+        }
+
+        if (req.getKeyword() != null && !req.getKeyword().isBlank()) {
+            String like = "%" + req.getKeyword().trim() + "%";
+            List<String> kwClauses = new ArrayList<>();
+            kwClauses.add("code ILIKE ?");
+            params.add(like);
+            kwClauses.add("name ILIKE ?");
+            params.add(like);
+            for (MdmAttribute a : entity.getAttributes()) {
+                String col = ddlService.resolveColumnName(a);
+                if (!ddlService.isSystemReservedColumn(col)) {
+                    kwClauses.add("CAST(" + col + " AS TEXT) ILIKE ?");
+                    params.add(like);
+                }
+            }
+            where.append(" AND (").append(String.join(" OR ", kwClauses)).append(")");
+        }
+
+        if (req.getAdvConditions() != null && !req.getAdvConditions().isEmpty()) {
+            String joiner = "OR".equalsIgnoreCase(req.getAdvFilterLogic()) ? " OR " : " AND ";
+            List<String> condSqls = new ArrayList<>();
+            for (MemberQueryRequest.AdvCondition c : req.getAdvConditions()) {
+                if (c == null || c.getField() == null || c.getField().isBlank() || c.getOp() == null) continue;
+                String col = resolveQueryColumn(c.getField(), attrByName);
+                if (col == null) continue;
+                MdmAttribute attr = attrByName.get(c.getField());
+                boolean isNumeric = attr != null && "Number".equalsIgnoreCase(attr.getDataType());
+                boolean isActiveStatusField = MdmConstants.FIELD_ACTIVE_STATUS.equals(c.getField());
+                String op = c.getOp().toLowerCase(Locale.ROOT);
+                String val = c.getValue() == null ? "" : c.getValue();
+
+                if (isActiveStatusField) {
+                    boolean targetBool = !("false".equalsIgnoreCase(val) || "已停用".equals(val) || "INACTIVE".equalsIgnoreCase(val) || "0".equals(val));
+                    if ("eq".equals(op)) {
+                        condSqls.add("active_status = ?");
+                        params.add(targetBool);
+                        continue;
+                    } else if ("neq".equals(op)) {
+                        condSqls.add("active_status <> ?");
+                        params.add(targetBool);
+                        continue;
+                    }
+                }
+
+                switch (op) {
+                    case "is_empty" -> condSqls.add("(" + col + " IS NULL OR TRIM(CAST(" + col + " AS TEXT)) = '')");
+                    case "not_empty" -> condSqls.add("(" + col + " IS NOT NULL AND TRIM(CAST(" + col + " AS TEXT)) <> '')");
+                    case "eq" -> {
+                        if (isNumeric) {
+                            BigDecimal bd = tryParseDecimal(val);
+                            if (bd != null) {
+                                condSqls.add(col + " = ?");
+                                params.add(bd);
+                            } else {
+                                condSqls.add("CAST(" + col + " AS TEXT) = ?");
+                                params.add(val);
+                            }
+                        } else if (attr != null && "Domain".equalsIgnoreCase(attr.getDataType())) {
+                            String clean = MaskingUtil.extractCleanValue(val);
+                            condSqls.add("(CAST(" + col + " AS TEXT) = ? OR SPLIT_PART(CAST(" + col + " AS TEXT), ' {', 1) = ?)");
+                            params.add(val);
+                            params.add(clean);
+                        } else {
+                            condSqls.add("CAST(" + col + " AS TEXT) = ?");
+                            params.add(val);
+                        }
+                    }
+                    case "neq" -> {
+                        if (isNumeric) {
+                            BigDecimal bd = tryParseDecimal(val);
+                            if (bd != null) {
+                                condSqls.add("(" + col + " IS NULL OR " + col + " <> ?)");
+                                params.add(bd);
+                            } else {
+                                condSqls.add("(" + col + " IS NULL OR CAST(" + col + " AS TEXT) <> ?)");
+                                params.add(val);
+                            }
+                        } else if (attr != null && "Domain".equalsIgnoreCase(attr.getDataType())) {
+                            String clean = MaskingUtil.extractCleanValue(val);
+                            condSqls.add("(" + col + " IS NULL OR (CAST(" + col + " AS TEXT) <> ? AND SPLIT_PART(CAST(" + col + " AS TEXT), ' {', 1) <> ?))");
+                            params.add(val);
+                            params.add(clean);
+                        } else {
+                            condSqls.add("(" + col + " IS NULL OR CAST(" + col + " AS TEXT) <> ?)");
+                            params.add(val);
+                        }
+                    }
+                    case "contains" -> {
+                        condSqls.add("CAST(" + col + " AS TEXT) ILIKE ?");
+                        params.add("%" + val + "%");
+                    }
+                    case "not_contains" -> {
+                        condSqls.add("(" + col + " IS NULL OR CAST(" + col + " AS TEXT) NOT ILIKE ?)");
+                        params.add("%" + val + "%");
+                    }
+                    case "starts_with" -> {
+                        condSqls.add("CAST(" + col + " AS TEXT) ILIKE ?");
+                        params.add(val + "%");
+                    }
+                    case "ends_with" -> {
+                        condSqls.add("CAST(" + col + " AS TEXT) ILIKE ?");
+                        params.add("%" + val);
+                    }
+                    case "gt", "gte", "lt", "lte" -> {
+                        String sqlOp = switch (op) {
+                            case "gt" -> ">";
+                            case "gte" -> ">=";
+                            case "lt" -> "<";
+                            default -> "<=";
+                        };
+                        BigDecimal bd = isNumeric ? tryParseDecimal(val) : null;
+                        if (bd != null) {
+                            condSqls.add(col + " " + sqlOp + " ?");
+                            params.add(bd);
+                        } else {
+                            condSqls.add("CAST(" + col + " AS TEXT) " + sqlOp + " ?");
+                            params.add(val);
+                        }
+                    }
+                    default -> {}
+                }
+            }
+            if (!condSqls.isEmpty()) {
+                where.append(" AND (").append(String.join(joiner, condSqls)).append(")");
+            }
+        }
+        return where.toString();
+    }
+
+    private String buildOrderClause(Map<String, MdmAttribute> attrByName, String sortField, String sortOrder) {
+        if (sortField == null || sortField.isBlank()) {
+            return " ORDER BY id ASC";
+        }
+        String col = resolveQueryColumn(sortField, attrByName);
+        if (col == null) {
+            return " ORDER BY id ASC";
+        }
+        String dir = "desc".equalsIgnoreCase(sortOrder) || "descend".equalsIgnoreCase(sortOrder) ? "DESC" : "ASC";
+        return " ORDER BY " + col + " " + dir + " NULLS LAST, id ASC";
+    }
+
+    private String resolveQueryColumn(String field, Map<String, MdmAttribute> attrByName) {
+        return switch (field) {
+            case MdmConstants.FIELD_CODE, "code" -> "code";
+            case MdmConstants.FIELD_NAME, "name" -> "name";
+            case MdmConstants.FIELD_MEMBER_MUID, "muid" -> "muid";
+            case MdmConstants.FIELD_VALIDATION_STATUS, "validation_status" -> "validation_status";
+            case MdmConstants.FIELD_INPUT_STATUS, "input_status" -> "input_status";
+            case MdmConstants.FIELD_REVISION_ID, "revision_id" -> "revision_id";
+            case MdmConstants.FIELD_VERSION_ID, "version_id" -> "version_id";
+            case MdmConstants.FIELD_MEMBER_TYPE, "member_type" -> "member_type";
+            case MdmConstants.FIELD_ACTIVE_STATUS -> "active_status";
+            case MdmConstants.FIELD_IS_DELETED, "is_deleted" -> "is_deleted";
+            case MdmConstants.FIELD_CREATED_BY, "created_by" -> "created_by";
+            case MdmConstants.FIELD_CREATED_AT, "created_at" -> "created_at";
+            case MdmConstants.FIELD_UPDATED_BY, "updated_by" -> "updated_by";
+            case MdmConstants.FIELD_UPDATED_AT, "updated_at" -> "updated_at";
+            default -> {
+                MdmAttribute attr = attrByName.get(field);
+                yield attr != null ? ddlService.resolveColumnName(attr) : null;
+            }
+        };
+    }
+
+    private Map<String, Long> loadAnnotationCounts(String anTableRaw, String versionId, List<Map<String, Object>> rows) {
+        if (rows == null || rows.isEmpty()) return Map.of();
+        List<String> codes = rows.stream()
+                .map(r -> r.get("code"))
+                .filter(Objects::nonNull)
+                .map(String::valueOf)
+                .distinct()
+                .toList();
+        if (codes.isEmpty()) return Map.of();
+        String anTable = IdentifierValidator.requireSafeIdentifier(anTableRaw, "批注表");
+        String placeholders = String.join(", ", Collections.nCopies(codes.size(), "?"));
+        List<Object> params = new ArrayList<>();
+        params.add(versionId);
+        params.addAll(codes);
+        List<Map<String, Object>> counts = jdbcTemplate.queryForList(
+                "SELECT member_code, COUNT(*) AS cnt FROM " + anTable +
+                        " WHERE version_id = ? AND member_code IN (" + placeholders + ") GROUP BY member_code",
+                params.toArray()
+        );
+        Map<String, Long> map = new HashMap<>();
+        for (Map<String, Object> c : counts) {
+            map.put(String.valueOf(c.get("member_code")), ((Number) c.get("cnt")).longValue());
+        }
+        return map;
+    }
+
+    private String resolveVersion(String modelKey, String versionId, String versionFlag) {
+        if (versionId != null && !versionId.isBlank()) return versionId;
+        String flag = (versionFlag != null && !versionFlag.isBlank()) ? versionFlag : "Current";
+        try {
+            return versionService.resolveVersionIdByFlag(modelKey, flag);
+        } catch (MdmException e) {
+            List<MdmModelVersion> vers = versionService.listVersions(modelKey);
+            if (!vers.isEmpty()) return vers.get(0).getId();
+            throw e;
+        }
+    }
+
+    private Map<String, Object> findMemberRow(String table, String versionId, String muid, String code) {
+        if (muid != null && !muid.isBlank()) {
+            List<Map<String, Object>> list = jdbcTemplate.queryForList(
+                    "SELECT * FROM " + table + " WHERE version_id = ? AND muid = ?", versionId, muid
+            );
+            if (!list.isEmpty()) return list.get(0);
+        }
+        if (code != null && !code.isBlank()) {
+            List<Map<String, Object>> list = jdbcTemplate.queryForList(
+                    "SELECT * FROM " + table + " WHERE version_id = ? AND code = ?", versionId, code
+            );
+            if (!list.isEmpty()) return list.get(0);
+        }
+        return null;
+    }
+
+    private Map<String, MdmAttribute> buildAttrByName(EntityDetailDto entity) {
+        Map<String, MdmAttribute> map = new LinkedHashMap<>();
+        for (MdmAttribute a : entity.getAttributes()) {
+            map.put(a.getName(), a);
+        }
+        return map;
+    }
+
+    private Map<String, String> buildColToAttrMap(EntityDetailDto entity) {
+        Map<String, String> map = new HashMap<>();
+        for (MdmAttribute a : entity.getAttributes()) {
+            map.put(ddlService.resolveColumnName(a), a.getName());
+        }
+        return map;
+    }
+
+    public Map<String, Object> mapRowToFrontend(Map<String, Object> dbRow, Map<String, String> colToAttr) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put(MdmConstants.FIELD_MEMBER_MUID, dbRow.get("muid"));
+        out.put(MdmConstants.FIELD_VERSION_ID, dbRow.get("version_id"));
+        out.put(MdmConstants.FIELD_VALIDATION_STATUS, dbRow.get("validation_status"));
+        out.put(MdmConstants.FIELD_INPUT_STATUS, dbRow.get("input_status"));
+        out.put(MdmConstants.FIELD_REVISION_ID, dbRow.get("revision_id"));
+        out.put(MdmConstants.FIELD_CODE, dbRow.get("code"));
+        out.put(MdmConstants.FIELD_NAME, dbRow.get("name"));
+        out.put(MdmConstants.FIELD_MEMBER_TYPE, dbRow.get("member_type"));
+        out.put(MdmConstants.FIELD_ACTIVE_STATUS, dbRow.get("active_status") == null ? Boolean.TRUE : dbRow.get("active_status"));
+        out.put(MdmConstants.FIELD_IS_DELETED, dbRow.get("is_deleted"));
+        out.put(MdmConstants.FIELD_CREATED_BY, dbRow.get("created_by"));
+        out.put(MdmConstants.FIELD_CREATED_AT, formatSystemTimestamp(dbRow.get("created_at")));
+        out.put(MdmConstants.FIELD_UPDATED_BY, dbRow.get("updated_by"));
+        out.put(MdmConstants.FIELD_UPDATED_AT, formatSystemTimestamp(dbRow.get("updated_at")));
+
+        Object issuesRaw = dbRow.get("validation_issues");
+        List<?> parsedIssues = List.of();
+        if (issuesRaw != null) {
+            try {
+                parsedIssues = objectMapper.readValue(String.valueOf(issuesRaw), List.class);
+            } catch (Exception ignored) {}
+        }
+        out.put(MdmConstants.FIELD_VALIDATION_ISSUES, parsedIssues);
+
+        for (Map.Entry<String, Object> e : dbRow.entrySet()) {
+            String attr = colToAttr.get(e.getKey().toLowerCase(Locale.ROOT));
+            if (attr != null && !out.containsKey(attr)) {
+                out.put(attr, e.getValue());
+            }
+        }
+        return out;
+    }
+
+    private Object convertPgValue(Object val, MdmAttribute attr) {
+        if (val == null) return null;
+        if ("Number".equalsIgnoreCase(attr.getDataType())) {
+            String s = String.valueOf(val).trim();
+            if (s.isEmpty()) return null;
+            return new BigDecimal(s);
+        }
+        return String.valueOf(val);
+    }
+
+    private String formatSystemTimestamp(Object val) {
+        if (val == null) return null;
+        if (val instanceof java.sql.Timestamp ts) {
+            return ts.toLocalDateTime().format(TS_FMT);
+        }
+        if (val instanceof LocalDateTime ldt) {
+            return ldt.format(TS_FMT);
+        }
+        if (val instanceof java.time.OffsetDateTime odt) {
+            return odt.toLocalDateTime().format(TS_FMT);
+        }
+        if (val instanceof java.util.Date d) {
+            return new java.sql.Timestamp(d.getTime()).toLocalDateTime().format(TS_FMT);
+        }
+        String s = String.valueOf(val).trim().replace('T', ' ');
+        return s.length() > 19 && s.matches("\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}.*") ? s.substring(0, 19) : s;
+    }
+
+    private BigDecimal tryParseDecimal(String s) {
+        try {
+            return new BigDecimal(s.trim());
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private String csvEsc(Object val) {
+        if (val == null) return "\"\"";
+        String s = String.valueOf(val).replace("\"", "\"\"");
+        return "\"" + s + "\"";
+    }
+
+    private List<Map<String, Object>> computeDiffs(EntityDetailDto entity, Map<String, Object> before, Map<String, Object> after) {
+        List<Map<String, Object>> diffs = new ArrayList<>();
+        for (MdmAttribute attr : entity.getAttributes()) {
+            String key = attr.getName();
+            String oldStr = before.get(key) == null ? "" : String.valueOf(before.get(key));
+            String newStr = after.get(key) == null ? "" : String.valueOf(after.get(key));
+            if (!Objects.equals(oldStr, newStr)) {
+                diffs.add(Map.of(
+                        "field", key,
+                        "label", attr.getLabel() != null ? attr.getLabel() : key,
+                        "oldValue", oldStr,
+                        "newValue", newStr
+                ));
+            }
+        }
+        boolean oldAct = !Boolean.FALSE.equals(before.get(MdmConstants.FIELD_ACTIVE_STATUS));
+        boolean newAct = !Boolean.FALSE.equals(after.get(MdmConstants.FIELD_ACTIVE_STATUS));
+        if (oldAct != newAct) {
+            diffs.add(Map.of(
+                    "field", MdmConstants.FIELD_ACTIVE_STATUS,
+                    "label", "启停状态",
+                    "oldValue", oldAct ? "已启用" : "已停用",
+                    "newValue", newAct ? "已启用" : "已停用"
+            ));
+        }
+        return diffs;
+    }
+
+    private void recordTransaction(
+            String trTable, String versionId, String code, String name,
+            String action, String operator, long revId, Object diffs, Object snapshotBefore) {
+        String safeTr = IdentifierValidator.requireSafeIdentifier(trTable, "事务表");
+        jdbcTemplate.update(
+                "INSERT INTO " + safeTr + " (id, version_id, member_code, member_name, action, operator, timestamp, revision_id, diffs, snapshot_before) " +
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb)",
+                "tx-" + UUID.randomUUID().toString().substring(0, 8),
+                versionId, code, name, action, operator,
+                LocalDateTime.now().format(TS_FMT), revId,
+                writeJson(diffs), snapshotBefore != null ? writeJson(snapshotBefore) : null
+        );
+    }
+
+    public void refreshVersionRecordCount(String modelKey, String versionId) {
+        ModelDetailDto model = modelingService.getModelDetail(modelKey);
+        EntityDetailDto mainEntity = model.getEntities().stream()
+                .filter(e -> "Main".equalsIgnoreCase(e.getEntityType()))
+                .findFirst()
+                .orElse(model.getEntities().isEmpty() ? null : model.getEntities().get(0));
+        if (mainEntity != null) {
+            String table = IdentifierValidator.requireSafeIdentifier(mainEntity.getTableName(), "物理表");
+            Long count = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM " + table + " WHERE version_id = ? AND is_deleted = FALSE",
+                    Long.class, versionId
+            );
+            jdbcTemplate.update("UPDATE mdm_model_version SET record_count = ? WHERE id = ?", count != null ? count : 0L, versionId);
+        }
+    }
+
+    private String writeJson(Object obj) {
+        try {
+            return objectMapper.writeValueAsString(obj);
+        } catch (Exception e) {
+            return "[]";
+        }
+    }
+}

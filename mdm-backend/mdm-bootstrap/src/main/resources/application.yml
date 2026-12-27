@@ -1,0 +1,56 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: mdm-backend
+  datasource:
+    url: jdbc:postgresql://${MDM_DB_HOST:localhost}:${MDM_DB_PORT:5432}/${MDM_DB_NAME:mdm_db}
+    username: ${MDM_DB_USER:mdm}
+    password: ${MDM_DB_PASSWORD:mdm_secret_2026}
+    driver-class-name: org.postgresql.Driver
+    hikari:
+      maximum-pool-size: 20
+      minimum-idle: 5
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    baseline-on-migrate: true
+  data:
+    redis:
+      host: ${MDM_REDIS_HOST:localhost}
+      port: ${MDM_REDIS_PORT:6379}
+      timeout: 3000ms
+  servlet:
+    multipart:
+      max-file-size: 50MB
+      max-request-size: 50MB
+  jackson:
+    default-property-inclusion: non_null
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+  global-config:
+    db-config:
+      id-type: auto
+
+liteflow:
+  rule-source: config/flow.el.xml
+  enable: true
+  print-execution-log: false
+
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+  swagger-ui:
+    path: /swagger-ui.html
+
+mdm:
+  security:
+    jwt-secret: ${MDM_JWT_SECRET:EnterpriseMdmSecretKeyForJwtSigning2026MustBeLongEnough}
+    jwt-expiration-seconds: 86400
+  seed:
+    enabled: true
+    product-json-path: ${MDM_SEED_PRODUCT:../mdm-prototype/src/data/productData.json}
+    accounts-json-path: ${MDM_SEED_ACCOUNTS:../mdm-prototype/src/data/accountsData.json}
