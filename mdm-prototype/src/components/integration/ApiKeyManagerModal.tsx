@@ -1,18 +1,23 @@
 import React, { useEffect, useState } from 'react';
-import { Button, Form, Input, InputNumber, Modal, Select, Space, Switch, Tag, message } from 'antd';
+import { Button, Form, Input, InputNumber, Modal, Space, Switch, message } from 'antd';
 import { CopyOutlined, KeyOutlined, ReloadOutlined } from '@ant-design/icons';
-import type { SubscriptionApiKey, SubscriptionView } from '../../types';
-import {
-  generateRandomApiKey,
-  normalizeSubscription,
-  SUBSCRIPTION_FORMAT_META,
-  SUBSCRIPTION_OBJECT_META,
-} from '../../utils/subscriptionEngine';
+import type {
+  MdmVersion,
+  ModelMeta,
+  SubscriptionApiKey,
+  SubscriptionView,
+  VersionFlag,
+} from '../../types';
+import { generateRandomApiKey } from '../../utils/subscriptionEngine';
+import { SubscriptionTreeTransfer } from './SubscriptionTreeTransfer';
 
 interface ApiKeyManagerModalProps {
   open: boolean;
   editingKey: SubscriptionApiKey | null;
   subscriptions: SubscriptionView[];
+  models: Record<string, ModelMeta>;
+  versions: MdmVersion[];
+  flags: VersionFlag[];
   onClose: () => void;
   onSave: (record: SubscriptionApiKey) => void;
 }
@@ -21,6 +26,9 @@ export const ApiKeyManagerModal: React.FC<ApiKeyManagerModalProps> = ({
   open,
   editingKey,
   subscriptions,
+  models,
+  versions,
+  flags,
   onClose,
   onSave,
 }) => {
@@ -29,15 +37,16 @@ export const ApiKeyManagerModal: React.FC<ApiKeyManagerModalProps> = ({
     apiKey: '',
     keyPrefix: '',
   });
+  const [boundSubscriptionIds, setBoundSubscriptionIds] = useState<string[]>([]);
 
   useEffect(() => {
     if (!open) return;
     if (editingKey) {
       setGeneratedKey({ apiKey: editingKey.apiKey, keyPrefix: editingKey.keyPrefix });
+      setBoundSubscriptionIds(editingKey.boundSubscriptionIds || []);
       form.setFieldsValue({
         name: editingKey.name,
         consumerSystem: editingKey.consumerSystem || '',
-        boundSubscriptionIds: editingKey.boundSubscriptionIds,
         rateLimitQps: editingKey.rateLimitQps || 200,
         enabled: editingKey.status === 'Active',
         description: editingKey.description || '',
@@ -45,10 +54,10 @@ export const ApiKeyManagerModal: React.FC<ApiKeyManagerModalProps> = ({
     } else {
       const fresh = generateRandomApiKey();
       setGeneratedKey(fresh);
+      setBoundSubscriptionIds([]);
       form.setFieldsValue({
         name: '',
         consumerSystem: '',
-        boundSubscriptionIds: [],
         rateLimitQps: 200,
         enabled: true,
         description: '',
@@ -70,7 +79,7 @@ export const ApiKeyManagerModal: React.FC<ApiKeyManagerModalProps> = ({
       consumerSystem: (vals.consumerSystem || '').trim(),
       apiKey: generatedKey.apiKey,
       keyPrefix: generatedKey.keyPrefix,
-      boundSubscriptionIds: vals.boundSubscriptionIds || [],
+      boundSubscriptionIds,
       status: vals.enabled ? 'Active' : 'Disabled',
       rateLimitQps: vals.rateLimitQps || 200,
       description: (vals.description || '').trim(),
@@ -86,7 +95,7 @@ export const ApiKeyManagerModal: React.FC<ApiKeyManagerModalProps> = ({
       open={open}
       onCancel={onClose}
       onOk={handleOk}
-      width={620}
+      width={960}
       destroyOnClose
       title={
         <Space size={6}>
@@ -102,12 +111,23 @@ export const ApiKeyManagerModal: React.FC<ApiKeyManagerModalProps> = ({
             name="name"
             label="凭证 / 客户端名称"
             rules={[{ required: true, message: '请输入凭证名称' }]}
-            className="col-span-7 mb-2.5"
+            className="col-span-5 mb-2.5"
           >
             <Input placeholder="如 CRM 客户中台生产凭证" />
           </Form.Item>
-          <Form.Item name="consumerSystem" label="消费方系统标识" className="col-span-5 mb-2.5">
+          <Form.Item name="consumerSystem" label="消费方系统标识" className="col-span-3 mb-2.5">
             <Input placeholder="如 Salesforce / SAP / BI" />
+          </Form.Item>
+          <Form.Item name="rateLimitQps" label="限流配额 (QPS)" className="col-span-2 mb-2.5">
+            <InputNumber min={10} max={5000} step={50} className="w-full" />
+          </Form.Item>
+          <Form.Item
+            name="enabled"
+            label="凭证状态"
+            valuePropName="checked"
+            className="col-span-2 mb-2.5"
+          >
+            <Switch checkedChildren="启用" unCheckedChildren="禁用" />
           </Form.Item>
         </div>
 
@@ -134,40 +154,19 @@ export const ApiKeyManagerModal: React.FC<ApiKeyManagerModalProps> = ({
         </Form.Item>
 
         <Form.Item
-          name="boundSubscriptionIds"
           label="绑定授权可访问的数据订阅服务（仅绑定的订阅允许通过此 API Key 拉取数据）"
           className="mb-2.5"
         >
-          <Select
-            mode="multiple"
-            allowClear
-            placeholder="选择要授权给该 API Key 的数据订阅服务"
-            optionFilterProp="label"
-            options={subscriptions.map((raw) => {
-              const s = normalizeSubscription(raw);
-              const objLabel = SUBSCRIPTION_OBJECT_META[s.objectType].label;
-              const fmtLabel = SUBSCRIPTION_FORMAT_META[s.format].cnName;
-              return {
-                label: `${s.name} (${s.viewCode}) [${s.modelKey} · ${objLabel}/${fmtLabel}]`,
-                value: s.id,
-              };
-            })}
+          <SubscriptionTreeTransfer
+            subscriptions={subscriptions}
+            models={models}
+            versions={versions}
+            flags={flags}
+            targetKeys={boundSubscriptionIds}
+            onChange={setBoundSubscriptionIds}
+            height={270}
           />
         </Form.Item>
-
-        <div className="grid grid-cols-12 gap-3">
-          <Form.Item name="rateLimitQps" label="限流配额 (QPS)" className="col-span-5 mb-2.5">
-            <InputNumber min={10} max={5000} step={50} className="w-full" addonAfter="req/s" />
-          </Form.Item>
-          <Form.Item
-            name="enabled"
-            label="凭证状态"
-            valuePropName="checked"
-            className="col-span-7 mb-2.5"
-          >
-            <Switch checkedChildren="启用" unCheckedChildren="禁用" />
-          </Form.Item>
-        </div>
 
         <Form.Item name="description" label="备注说明" className="mb-0">
           <Input.TextArea rows={2} placeholder="记录授权负责人、使用环境或安全审计备注" />

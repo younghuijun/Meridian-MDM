@@ -42,6 +42,7 @@ import {
   DownloadOutlined,
   EditOutlined,
   ExclamationCircleOutlined,
+  EyeInvisibleOutlined,
   EyeOutlined,
   FileExcelOutlined,
   FilterOutlined,
@@ -64,6 +65,7 @@ import { INITIAL_COLLECTIONS, MODEL_META } from '../data/mdmStore';
 import type {
   AnnotationItem,
   AttributeDef,
+  AuditLogItem,
   BusinessRule,
   DerivedHierarchyDef,
   MdsCollectionDef,
@@ -72,9 +74,19 @@ import type {
   ModelKey,
   ModelMeta,
   MdmVersion,
+  RoleItem,
   TransactionRecord,
+  UserItem,
   ValidationLaunchRequest,
 } from '../types';
+import {
+  SECURITY_LEVEL_META,
+  canRoleRevealField,
+  maskValueByRule,
+  resolveEffectiveMaskRule,
+  shouldMaskAttributeForRole,
+  simulateAesCipherPreview,
+} from '../utils/securityMask';
 import {
   AutoFillChange,
   DIMENSION_META,
@@ -100,6 +112,9 @@ interface ExplorerModuleProps {
   collections?: MdsCollectionDef[];
   onUpdateCollections?: React.Dispatch<React.SetStateAction<MdsCollectionDef[]>>;
   rules?: BusinessRule[];
+  currentRole?: RoleItem | null;
+  currentUser?: UserItem | null;
+  onAddAuditLog?: (log: AuditLogItem) => void;
   onOpenValidation?: (req: ValidationLaunchRequest) => void;
   explorerFocusRequest?: {
     id: number;
@@ -229,6 +244,7 @@ interface FilterFieldMeta {
   name: string;
   label: string;
   fieldType: AdvFilterFieldType;
+  encrypted?: boolean;
   domainModel?: string;
   domainEntity?: string;
   enumOptions?: string[];
@@ -269,8 +285,17 @@ const getAdvOperatorLabel = (
 };
 
 const getOperatorsForFieldType = (
-  fieldType: AdvFilterFieldType
+  fieldType: AdvFilterFieldType,
+  encrypted?: boolean
 ): { label: string; value: AdvFilterOperator }[] => {
+  if (encrypted) {
+    return [
+      { label: '等于 (盲索引精确匹配)', value: 'eq' },
+      { label: '不等于 (盲索引排除)', value: 'neq' },
+      { label: '为空', value: 'isEmpty' },
+      { label: '不为空', value: 'isNotEmpty' },
+    ];
+  }
   if (fieldType === 'number') {
     return [
       { label: '等于 (=)', value: 'eq' },
@@ -323,7 +348,11 @@ const getOperatorsForFieldType = (
   ];
 };
 
-const getDefaultOperatorForType = (fieldType: AdvFilterFieldType): AdvFilterOperator => {
+const getDefaultOperatorForType = (
+  fieldType: AdvFilterFieldType,
+  encrypted?: boolean
+): AdvFilterOperator => {
+  if (encrypted) return 'eq';
   if (fieldType === 'text') return 'contains';
   return 'eq';
 };
@@ -468,6 +497,9 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
   collections: propCollections,
   onUpdateCollections,
   rules = [],
+  currentRole,
+  currentUser,
+  onAddAuditLog,
   onOpenValidation,
   explorerFocusRequest,
   onConsumeFocusRequest,
@@ -480,11 +512,62 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
     : defaultEntity;
   const activeEntity = modelMeta.entities.find((e) => e.key === activeEntityKey) || modelMeta.entities[0];
 
-  const isReadOnly = currentVersion.status !== 'Open';
+  const roleEntityAccess = currentRole?.entityPerms?.[activeEntity.key]?.access;
+  const roleIsReadOnly = Boolean(
+    currentRole &&
+      currentRole.code !== 'ROLE_SUPER_ADMIN' &&
+      (roleEntityAccess === 'READ_ONLY' || !currentRole.buttonPerms.includes('edit'))
+  );
+  const isReadOnly = currentVersion.status !== 'Open' || roleIsReadOnly;
   const readOnlyReason =
     currentVersion.status === 'Locked'
       ? '当前版本已锁定 (Locked)，仅允许查看与审计'
-      : '当前版本已封版归档 (Committed)，永久只读不可修改';
+      : currentVersion.status === 'Committed'
+        ? '当前版本已封版归档 (Committed)，永久只读不可修改'
+        : `当前角色「${currentRole?.name || '只读角色'}」对该实体仅具只读权限`;
+
+  // 记录单次明文揭秘状态: key = `${entityKey}:${memberCode}:${attrName}`
+  const [revealedCells, setRevealedCells] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    setRevealedCells({});
+  }, [currentRole?.id, modelKey, activeEntity.key]);
+
+  const canRevealPlain = canRoleRevealField(currentRole);
+
+  const handleToggleRevealCell = (
+    entKey: string,
+    memberCode: string,
+    attr: AttributeDef,
+    e?: React.MouseEvent
+  ) => {
+    e?.stopPropagation();
+    const cellKey = `${entKey}:${memberCode}:${attr.name}`;
+    if (revealedCells[cellKey]) {
+      setRevealedCells((prev) => {
+        const next = { ...prev };
+        delete next[cellKey];
+        return next;
+      });
+      return;
+    }
+    if (!canRevealPlain) {
+      message.warning(`当前角色「${currentRole?.name || '访客'}」未授予单次揭秘查看权限 (unmask_view)`);
+      return;
+    }
+    setRevealedCells((prev) => ({ ...prev, [cellKey]: true }));
+    onAddAuditLog?.({
+      id: `aud-${Date.now()}`,
+      username: currentUser?.username || 'zhangmy',
+      displayName: currentUser?.displayName || '张明远',
+      roleName: currentRole?.name,
+      action: 'UNMASK_VIEW',
+      resource: `${modelKey}:${entKey}:${memberCode}`,
+      detail: `单次揭秘查看${attr.encrypted ? '高敏加密' : '敏感'}字段 [${attr.name} (${attr.label})] 明文${attr.encrypted ? '（AES-256-GCM 实时解密）' : ''}`,
+      createdAt: new Date().toISOString().slice(0, 19).replace('T', ' '),
+    });
+    message.info(`已单次揭秘「${memberCode}.${attr.label}」，访问行为已记入安全审计日志`);
+  };
 
   const [viewMode, setViewMode] = useState<'grid' | 'derived' | 'collection'>('grid');
   const [siderCollapsed, setSiderCollapsed] = useState(false);
@@ -616,6 +699,7 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
         name: a.name,
         label: a.label,
         fieldType,
+        encrypted: !!a.encrypted,
         domainModel: a.domainModel,
         domainEntity: a.domainEntity,
       };
@@ -665,7 +749,7 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
     return {
       id: `adv-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       field: firstField?.name || 'Code',
-      operator: getDefaultOperatorForType(fieldType),
+      operator: getDefaultOperatorForType(fieldType, firstField?.encrypted),
       value: undefined,
     };
   };
@@ -694,7 +778,7 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
           return {
             ...c,
             field: patch.field,
-            operator: getDefaultOperatorForType(nextType),
+            operator: getDefaultOperatorForType(nextType, meta?.encrypted),
             value: undefined,
           };
         }
@@ -941,17 +1025,37 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
       form.setFieldsValue(defaults);
     } else if (record) {
       setEditingRecord(record);
-      form.setFieldsValue({
+      const formInit: Record<string, any> = {
         ...record,
         active_status: record.active_status !== false,
+      };
+      // 对当前角色受脱敏约束且未单次揭秘的属性，在表单中仅放入掩码占位符，配合防回写保护避免暴露真实值
+      activeEntity.attributes.forEach((attr) => {
+        const isMasked = shouldMaskAttributeForRole(activeEntity.key, attr, currentRole);
+        const isRevealed = Boolean(revealedCells[`${activeEntity.key}:${record.Code}:${attr.name}`]);
+        if (isMasked && !isRevealed && record[attr.name] !== undefined && record[attr.name] !== null && record[attr.name] !== '') {
+          formInit[attr.name] = maskValueByRule(record[attr.name], resolveEffectiveMaskRule(attr));
+        }
       });
+      form.setFieldsValue(formInit);
     }
     setDrawerOpen(true);
   };
 
   const handleSaveMember = async () => {
     try {
-      const values = await form.validateFields();
+      const rawValues = await form.validateFields();
+      // 防回写覆盖保护 (Masked Write-Back Guard)：若编辑态下某字段对当前角色处于脱敏未揭秘状态，强制保留底层原始明文/密文
+      const values: any = { ...rawValues };
+      if (drawerMode === 'edit' && editingRecord) {
+        activeEntity.attributes.forEach((attr) => {
+          const isMasked = shouldMaskAttributeForRole(activeEntity.key, attr, currentRole);
+          const isRevealed = Boolean(revealedCells[`${activeEntity.key}:${editingRecord.Code}:${attr.name}`]);
+          if (isMasked && !isRevealed) {
+            values[attr.name] = editingRecord[attr.name];
+          }
+        });
+      }
       setSaving(true);
       setTimeout(() => {
         const candidateRec: MemberRecord = {
@@ -1170,10 +1274,28 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
     const rowsToExport = selectedRowKeys.length > 0
       ? filteredRecords.filter((r) => selectedRowKeys.includes(r.$MemberMuid$))
       : filteredRecords;
+    const maskedAttrSet = new Map<string, AttributeDef>();
+    activeEntity.attributes.forEach((a) => {
+      if (shouldMaskAttributeForRole(activeEntity.key, a, currentRole)) {
+        maskedAttrSet.set(a.name, a);
+      }
+    });
     const headers = activeEntity.attributes.map((a) => a.name);
     const csv = [
       headers.join(','),
-      ...rowsToExport.map((r) => headers.map((h) => `"${String(r[h] ?? '').replace(/"/g, '""')}"`).join(',')),
+      ...rowsToExport.map((r) =>
+        headers
+          .map((h) => {
+            const rawVal = r[h];
+            const maskedAttr = maskedAttrSet.get(h);
+            const outVal =
+              maskedAttr && rawVal !== undefined && rawVal !== null && rawVal !== ''
+                ? maskValueByRule(rawVal, resolveEffectiveMaskRule(maskedAttr))
+                : rawVal ?? '';
+            return `"${String(outVal).replace(/"/g, '""')}"`;
+          })
+          .join(',')
+      ),
     ].join('\n');
     const blob = new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
@@ -1182,7 +1304,21 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
     a.download = `${modelKey}_${activeEntity.key}_${currentVersion.name}.csv`;
     a.click();
     URL.revokeObjectURL(url);
-    message.success(`已导出 ${rowsToExport.length} 条 ${activeEntity.key} 数据`);
+    if (maskedAttrSet.size > 0) {
+      onAddAuditLog?.({
+        id: `aud-${Date.now()}`,
+        username: currentUser?.username || 'zhangmy',
+        displayName: currentUser?.displayName || '张明远',
+        roleName: currentRole?.name,
+        action: 'EXPORT_MASKED',
+        resource: `${modelKey}:${activeEntity.key}:${currentVersion.name}`,
+        detail: `导出 ${rowsToExport.length} 条记录 CSV（已对 [${Array.from(maskedAttrSet.keys()).join(', ')}] 执行 RBAC 强制脱敏掩码）`,
+        createdAt: new Date().toISOString().slice(0, 19).replace('T', ' '),
+      });
+      message.success(`已导出 ${rowsToExport.length} 条数据（${maskedAttrSet.size} 个敏感列已按当前角色自动脱敏）`);
+    } else {
+      message.success(`已导出 ${rowsToExport.length} 条 ${activeEntity.key} 数据`);
+    }
   };
 
   // ===================== MDS 集合与集合成员管理 =====================
@@ -1395,6 +1531,108 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
     message.success('已导出集合列表');
   };
 
+  const renderAttrCellValue = (entKey: string, attr: AttributeDef, val: any, rec: MemberRecord) => {
+    if (val === null || val === undefined || val === '') return <Text type="secondary">-</Text>;
+    const isMasked = shouldMaskAttributeForRole(entKey, attr, currentRole);
+    const cellKey = `${entKey}:${rec.Code}:${attr.name}`;
+    const isRevealed = Boolean(revealedCells[cellKey]);
+
+    if (isMasked && !isRevealed) {
+      const maskedText = maskValueByRule(val, resolveEffectiveMaskRule(attr));
+      return (
+        <Space size={4}>
+          <Tooltip
+            title={
+              attr.encrypted
+                ? `底层 AES-256-GCM 密文: ${simulateAesCipherPreview(val)}`
+                : `当前角色对该字段受 RBAC 动态脱敏保护`
+            }
+          >
+            <span className="font-mono text-purple-700 bg-purple-50 px-1.5 py-0.5 rounded border border-purple-100 text-xs">
+              {maskedText}
+            </span>
+          </Tooltip>
+          <Tooltip
+            title={
+              canRevealPlain
+                ? '点击单次解密查看明文（操作将写入安全审计日志）'
+                : '当前角色无单次揭秘权限 (unmask_view)'
+            }
+          >
+            <Button
+              type="text"
+              size="small"
+              className="!w-5 !h-5 !p-0 text-purple-600"
+              disabled={!canRevealPlain}
+              icon={<EyeOutlined className="text-xs" />}
+              onClick={(e) => handleToggleRevealCell(entKey, rec.Code, attr, e)}
+            />
+          </Tooltip>
+        </Space>
+      );
+    }
+
+    let plainNode: React.ReactNode;
+    if (attr.kind === 'domain') {
+      plainNode = <Tag className="m-0">{String(val)}</Tag>;
+    } else if (attr.dataType === 'Number') {
+      const formatted = formatNumberValue(val, attr.precision ?? 2, attr.numberMask);
+      plainNode = <span className="font-mono">{formatted}</span>;
+    } else if (attr.dataType === 'DateTime' || attr.dataType === 'Date') {
+      const formatted = formatDateValue(val, attr.dateFormat || 'yyyy-mm-dd');
+      plainNode = <span className="font-mono text-xs">{formatted}</span>;
+    } else if (attr.dataType === 'Link') {
+      plainNode = (
+        <a href={String(val)} target="_blank" rel="noreferrer" className="text-blue-600 hover:underline">
+          {String(val)}
+        </a>
+      );
+    } else {
+      plainNode = <span className={attr.encrypted ? 'font-mono text-xs' : undefined}>{String(val)}</span>;
+    }
+
+    if (isMasked && isRevealed) {
+      return (
+        <Space size={4}>
+          <span className="bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded text-amber-900">
+            {plainNode}
+          </span>
+          <Tooltip title="隐藏明文并恢复脱敏掩码">
+            <Button
+              type="text"
+              size="small"
+              className="!w-5 !h-5 !p-0 text-amber-700"
+              icon={<EyeInvisibleOutlined className="text-xs" />}
+              onClick={(e) => handleToggleRevealCell(entKey, rec.Code, attr, e)}
+            />
+          </Tooltip>
+        </Space>
+      );
+    }
+
+    return plainNode;
+  };
+
+  const renderAttrTitle = (entKey: string, attr: AttributeDef) => {
+    const isMasked = shouldMaskAttributeForRole(entKey, attr, currentRole);
+    if (!attr.encrypted && !isMasked) return attr.label;
+    return (
+      <Space size={4}>
+        <span>{attr.label}</span>
+        {attr.encrypted && (
+          <Tooltip title="AES-256-GCM 密文存储 + 盲索引列">
+            <LockOutlined className="text-purple-600 text-[11px]" />
+          </Tooltip>
+        )}
+        {isMasked && (
+          <Tag color="magenta" className="m-0 text-[10px] px-1 leading-tight">
+            脱敏
+          </Tag>
+        )}
+      </Space>
+    );
+  };
+
   const columns: ColumnsType<MemberRecord> = useMemo(() => {
     const baseCols: ColumnsType<MemberRecord> = [
       {
@@ -1534,44 +1772,12 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
       .filter((a) => a.name !== 'Code' && a.name !== 'Name' && !hiddenCols.includes(a.name))
       .slice(0, 15)
       .map((attr) => ({
-        title: attr.label,
+        title: renderAttrTitle(activeEntity.key, attr),
         dataIndex: attr.name,
         key: attr.name,
-        width: attr.displayWidth ? (attr.displayWidth <= 100 ? attr.displayWidth * 2.5 : attr.displayWidth) : 150,
+        width: attr.displayWidth ? (attr.displayWidth <= 100 ? attr.displayWidth * 2.5 : attr.displayWidth) : 165,
         ellipsis: true,
-        render: (val) => {
-          if (val === null || val === undefined || val === '') return <Text type="secondary">-</Text>;
-          if (attr.kind === 'domain') return <Tag className="m-0">{String(val)}</Tag>;
-
-          // 数值类型：按照配置的精度及千分位/括号掩码格式化
-          if (attr.dataType === 'Number') {
-            const formatted = formatNumberValue(val, attr.precision ?? 2, attr.numberMask);
-            return <span className="font-mono">{formatted}</span>;
-          }
-
-          // 日期/时间类型：按照配置的标准格式（yyyy/mm/dd, yyyy-mm-dd 等）格式化
-          if (attr.dataType === 'DateTime' || attr.dataType === 'Date') {
-            const formatted = formatDateValue(val, attr.dateFormat || 'yyyy-mm-dd');
-            return <span className="font-mono text-xs">{formatted}</span>;
-          }
-
-          // 链接类型
-          if (attr.dataType === 'Link') {
-            return (
-              <a
-                href={String(val)}
-                target="_blank"
-                rel="noreferrer"
-                className="text-blue-600 hover:underline"
-              >
-                {String(val)}
-              </a>
-            );
-          }
-
-          if (attr.maskRule === 'amount') return <span className="font-mono">¥{Number(val).toLocaleString()}</span>;
-          return String(val);
-        },
+        render: (val, rec) => renderAttrCellValue(activeEntity.key, attr, val, rec),
       }));
 
     const sysCols: ColumnsType<MemberRecord> = [
@@ -1658,7 +1864,7 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
     };
 
     return [...baseCols, ...attrCols, ...sysCols, actionCol];
-  }, [activeEntity, hiddenCols, isReadOnly, annotations, allRecords]);
+  }, [activeEntity, hiddenCols, isReadOnly, annotations, allRecords, currentRole, revealedCells, canRevealPlain]);
 
   // 层级视图模式下：右侧表格记录与列定义 (绑定当前派生层级的末级实体 dhLeafEntity)
   const dhFilteredRecords = useMemo(() => {
@@ -1756,49 +1962,16 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
       .filter((a) => a.name !== 'Code' && a.name !== 'Name')
       .slice(0, 10)
       .map((attr) => ({
-        title: attr.label,
+        title: renderAttrTitle(dhLeafEntity.key, attr),
         dataIndex: attr.name,
         key: attr.name,
         width: attr.displayWidth
           ? attr.displayWidth <= 100
             ? attr.displayWidth * 2.5
             : attr.displayWidth
-          : 140,
+          : 160,
         ellipsis: true,
-        render: (val) => {
-          if (val === null || val === undefined || val === '')
-            return <Text type="secondary">-</Text>;
-          if (attr.kind === 'domain') return <Tag className="m-0">{String(val)}</Tag>;
-          if (attr.dataType === 'Number') {
-            return (
-              <span className="font-mono">
-                {formatNumberValue(val, attr.precision ?? 2, attr.numberMask)}
-              </span>
-            );
-          }
-          if (attr.dataType === 'DateTime' || attr.dataType === 'Date') {
-            return (
-              <span className="font-mono text-xs">
-                {formatDateValue(val, attr.dateFormat || 'yyyy-mm-dd')}
-              </span>
-            );
-          }
-          if (attr.dataType === 'Link') {
-            return (
-              <a
-                href={String(val)}
-                target="_blank"
-                rel="noreferrer"
-                className="text-blue-600 hover:underline"
-              >
-                {String(val)}
-              </a>
-            );
-          }
-          if (attr.maskRule === 'amount')
-            return <span className="font-mono">¥{Number(val).toLocaleString()}</span>;
-          return String(val);
-        },
+        render: (val, rec) => renderAttrCellValue(dhLeafEntity.key, attr, val, rec),
       }));
 
     const actionCol: ColumnsType<MemberRecord>[number] = {
@@ -1837,9 +2010,54 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
     };
 
     return [...baseCols, ...attrCols, actionCol];
-  }, [dhLeafEntity, isReadOnly]);
+  }, [dhLeafEntity, isReadOnly, currentRole, revealedCells, canRevealPlain]);
 
   const renderFormField = (attr: AttributeDef) => {
+    const isMasked =
+      drawerMode !== 'create' &&
+      Boolean(editingRecord) &&
+      shouldMaskAttributeForRole(activeEntity.key, attr, currentRole);
+    const isRevealed =
+      Boolean(editingRecord) &&
+      Boolean(revealedCells[`${activeEntity.key}:${editingRecord!.Code}:${attr.name}`]);
+
+    if (isMasked && !isRevealed && editingRecord) {
+      const rawVal = editingRecord[attr.name];
+      const maskedText =
+        rawVal === undefined || rawVal === null || rawVal === ''
+          ? ''
+          : maskValueByRule(rawVal, resolveEffectiveMaskRule(attr));
+      return (
+        <Input
+          disabled
+          value={maskedText}
+          placeholder="(空)"
+          className="font-mono !text-purple-700 !bg-purple-50/70"
+          suffix={
+            <Tooltip
+              title={
+                canRevealPlain
+                  ? '脱敏防回写锁定中：点击单次揭秘查看/解锁编辑（将记入安全审计日志）'
+                  : '当前角色处于脱敏防回写保护态，无单次揭秘权限'
+              }
+            >
+              <Button
+                type="text"
+                size="small"
+                className="!h-5 !px-1 text-purple-600"
+                disabled={!canRevealPlain}
+                icon={<EyeOutlined />}
+                onClick={(e) => {
+                  handleToggleRevealCell(activeEntity.key, editingRecord.Code, attr, e);
+                  form.setFieldValue(attr.name, editingRecord[attr.name]);
+                }}
+              />
+            </Tooltip>
+          }
+        />
+      );
+    }
+
     const disabled = isReadOnly || drawerMode === 'view' || (drawerMode === 'edit' && attr.isPrimaryKey);
     if (attr.kind === 'domain' && attr.domainEntity) {
       const targetModelKey = attr.domainModel || modelKey;
@@ -2239,7 +2457,7 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
               <div className="flex flex-col gap-1.5 max-h-40 overflow-y-auto pr-1">
                 {advConditions.map((cond, idx) => {
                   const fMeta = filterFieldMetaMap[cond.field];
-                  const opOptions = getOperatorsForFieldType(fMeta?.fieldType || 'text');
+                  const opOptions = getOperatorsForFieldType(fMeta?.fieldType || 'text', fMeta?.encrypted);
                   return (
                     <div key={cond.id} className="flex flex-wrap items-center gap-2">
                       <span className="text-[11px] text-gray-400 w-10 text-right shrink-0 font-mono">
@@ -2847,6 +3065,21 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
                                 <Space size={4}>
                                   <span>{attr.label}</span>
                                   <span className="text-[11px] text-gray-400 font-mono">({attr.name})</span>
+                                  {attr.encrypted && (
+                                    <Tooltip title="AES-256-GCM 密文落库 + 盲索引列">
+                                      <Tag color="purple" className="m-0 text-[10px] px-1 leading-tight">
+                                        AES
+                                      </Tag>
+                                    </Tooltip>
+                                  )}
+                                  {attr.securityLevel && attr.securityLevel !== 'PUBLIC' && (
+                                    <Tag
+                                      color={SECURITY_LEVEL_META[attr.securityLevel].color}
+                                      className="m-0 text-[10px] px-1 leading-tight"
+                                    >
+                                      {SECURITY_LEVEL_META[attr.securityLevel].shortLabel}
+                                    </Tag>
+                                  )}
                                 </Space>
                               }
                               rules={attr.required ? [{ required: true, message: `请填写${attr.label}` }] : undefined}
@@ -3198,15 +3431,41 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
                       >
                         <div className="text-xs text-gray-500 mb-2">操作人：{tx.operator}</div>
                         <Descriptions size="small" column={1} bordered>
-                          {tx.diffs.map((d) => (
-                            <Descriptions.Item key={d.field} label={`${d.label} (${d.field})`}>
-                              <Space>
-                                <span className="diff-old">{d.oldValue}</span>
-                                <span>→</span>
-                                <span className="diff-new">{d.newValue}</span>
-                              </Space>
-                            </Descriptions.Item>
-                          ))}
+                          {tx.diffs.map((d) => {
+                            const diffAttr = activeEntity.attributes.find((a) => a.name === d.field);
+                            const diffMasked =
+                              diffAttr && shouldMaskAttributeForRole(activeEntity.key, diffAttr, currentRole);
+                            const maskRule = diffAttr ? resolveEffectiveMaskRule(diffAttr) : 'amount';
+                            const oldDisp =
+                              diffMasked && d.oldValue !== '(空)'
+                                ? maskValueByRule(d.oldValue, maskRule)
+                                : d.oldValue;
+                            const newDisp =
+                              diffMasked && d.newValue !== '(空)'
+                                ? maskValueByRule(d.newValue, maskRule)
+                                : d.newValue;
+                            return (
+                              <Descriptions.Item
+                                key={d.field}
+                                label={
+                                  <Space size={4}>
+                                    <span>{`${d.label} (${d.field})`}</span>
+                                    {diffMasked && (
+                                      <Tag color="magenta" className="m-0 text-[10px]">
+                                        已脱敏
+                                      </Tag>
+                                    )}
+                                  </Space>
+                                }
+                              >
+                                <Space>
+                                  <span className="diff-old">{oldDisp}</span>
+                                  <span>→</span>
+                                  <span className="diff-new">{newDisp}</span>
+                                </Space>
+                              </Descriptions.Item>
+                            );
+                          })}
                         </Descriptions>
                       </Card>
                     ))

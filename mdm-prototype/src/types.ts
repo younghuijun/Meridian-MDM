@@ -73,6 +73,18 @@ export type AttributeDataType =
   | 'String'
   | 'Date';
 
+export type SecurityLevel = 'PUBLIC' | 'INTERNAL' | 'SENSITIVE' | 'CONFIDENTIAL';
+
+export type MaskRuleType =
+  | 'none'
+  | 'phone'
+  | 'idcard'
+  | 'amount'
+  | 'bankcard'
+  | 'email'
+  | 'cn_name'
+  | 'address';
+
 export interface AttributeDef {
   name: string;
   label: string;
@@ -86,7 +98,9 @@ export interface AttributeDef {
   dateFormat?: string;
   displayWidth?: number;
   defaultValue?: string;
-  maskRule?: 'none' | 'phone' | 'amount' | 'idcard';
+  securityLevel?: SecurityLevel;
+  encrypted?: boolean;
+  maskRule?: MaskRuleType;
   group?: '基本信息' | '业务属性' | '扩展属性' | string;
   isPrimaryKey?: boolean;
   isUnique?: boolean;
@@ -404,10 +418,61 @@ export interface SubscriptionView {
   rowFilter: string;
   // 协议与状态
   protocols?: ('WEB_API' | 'MQ' | 'DB_VIEW')[];
+  mqConfig?: SubscriptionMqConfig;
   subscribers?: string[];
   status: 'Active' | 'Disabled' | 'Paused';
   createdBy?: string;
   updatedAt: string;
+}
+
+export type MqBrokerType = 'KAFKA' | 'RABBITMQ' | 'ROCKETMQ';
+
+export type MqTriggerType = 'REALTIME_CHANGE' | 'VERSION_COMMIT' | 'MANUAL_REPLAY';
+
+export type MqKeyStrategy = 'ENTITY_CODE' | 'SUBSCRIPTION_CODE' | 'NONE';
+
+export interface MqConnector {
+  id: string;
+  name: string;
+  brokerType: MqBrokerType;
+  endpoints: string;
+  vhostOrNamespace?: string;
+  authType: 'NONE' | 'SASL_PLAIN' | 'SASL_SCRAM' | 'ACCESS_KEY';
+  username?: string;
+  secretMasked?: string;
+  status: 'Active' | 'Disabled';
+  lastTestStatus?: 'OK' | 'FAIL';
+  lastTestAt?: string;
+  description?: string;
+  createdAt: string;
+}
+
+export interface SubscriptionMqConfig {
+  enabled: boolean;
+  connectorId: string;
+  topic: string;
+  routingKeyOrTag?: string;
+  triggers: MqTriggerType[];
+  keyStrategy: MqKeyStrategy;
+  maxRetries: number;
+}
+
+export interface MqDeliveryLog {
+  id: string;
+  subscriptionId: string;
+  connectorName: string;
+  brokerType: MqBrokerType;
+  topic: string;
+  eventId: string;
+  eventType: 'CREATED' | 'UPDATED' | 'DELETED' | 'VERSION_COMMIT' | 'MANUAL_REPLAY';
+  messageKey: string;
+  recordCount: number;
+  status: 'DELIVERED' | 'RETRYING' | 'DEAD';
+  retryCount: number;
+  latencyMs: number;
+  sentAt: string;
+  errorMessage?: string;
+  payloadPreview: Record<string, any>;
 }
 
 export interface SubscriptionApiKey {
@@ -432,9 +497,22 @@ export interface PushTarget {
   endpoint: string;
   viewCode: string;
   frequency: '实时推送' | '每小时' | '每日 02:00';
+  authType?: 'NONE' | 'BEARER_TOKEN' | 'HMAC_SIGNATURE' | 'SASL_SCRAM';
+  authSecretMasked?: string;
   lastStatus: 'SUCCESS' | 'DELAYED' | 'FAILED';
   lastPushTime: string;
   lastCount: number;
+}
+
+export interface AuditLogItem {
+  id: string;
+  username: string;
+  displayName?: string;
+  roleName?: string;
+  action: 'LOGIN' | 'UNMASK_VIEW' | 'ROLE_PERM_UPDATE' | 'KEY_ROTATE' | 'EXPORT_MASKED' | string;
+  resource: string;
+  detail: string;
+  createdAt: string;
 }
 
 export interface OrgNode {

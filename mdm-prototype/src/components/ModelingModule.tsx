@@ -39,6 +39,7 @@ import {
   EditOutlined,
   ExclamationCircleOutlined,
   EyeOutlined,
+  LockOutlined,
   MenuFoldOutlined,
   MenuUnfoldOutlined,
   PlayCircleOutlined,
@@ -55,6 +56,11 @@ import {
   generateStagingTableDdl,
   getEntityStagingTableName,
 } from '../utils/importEngine';
+import {
+  MASK_RULE_OPTIONS,
+  SECURITY_LEVEL_META,
+  maskValueByRule,
+} from '../utils/securityMask';
 import type {
   AttributeDef,
   BusinessRule,
@@ -1004,6 +1010,9 @@ paths:
       dateFormat: 'yyyy-mm-dd',
       displayWidth: 50,
       defaultValue: '',
+      securityLevel: 'PUBLIC',
+      encrypted: false,
+      maskRule: 'none',
       required: false,
       isUnique: false,
     });
@@ -1033,6 +1042,9 @@ paths:
       dateFormat: attr.dateFormat || 'yyyy-mm-dd',
       displayWidth: attr.displayWidth ?? 50,
       defaultValue: attr.defaultValue || '',
+      securityLevel: attr.securityLevel || (attr.encrypted ? 'CONFIDENTIAL' : attr.maskRule && attr.maskRule !== 'none' ? 'SENSITIVE' : 'PUBLIC'),
+      encrypted: !!attr.encrypted,
+      maskRule: attr.maskRule || 'none',
       required: !!attr.required,
       isUnique: !!attr.isUnique,
     });
@@ -1079,6 +1091,10 @@ paths:
             : undefined,
         displayWidth: vals.displayWidth ?? 50,
         defaultValue: vals.defaultValue || '',
+        securityLevel: vals.securityLevel || 'PUBLIC',
+        encrypted: vals.securityLevel === 'CONFIDENTIAL' ? true : !!vals.encrypted,
+        maskRule: vals.maskRule || 'none',
+        group: '扩展属性',
         required: !!vals.required,
         isUnique: !!vals.isUnique,
       };
@@ -1129,6 +1145,9 @@ paths:
                 : undefined,
             displayWidth: vals.displayWidth ?? 50,
             defaultValue: vals.defaultValue || '',
+            securityLevel: a.isPrimaryKey ? 'PUBLIC' : vals.securityLevel || 'PUBLIC',
+            encrypted: a.isPrimaryKey ? false : vals.securityLevel === 'CONFIDENTIAL' ? true : !!vals.encrypted,
+            maskRule: a.isPrimaryKey ? 'none' : vals.maskRule || 'none',
             required: a.isPrimaryKey ? true : !!vals.required,
             isUnique: a.isPrimaryKey ? true : !!vals.isUnique,
           };
@@ -1203,7 +1222,7 @@ paths:
 
   return (
     <div className="h-full flex flex-col overflow-hidden">
-      {/* ===================== 一级视图：模型总览大厅 (Model Overview) ===================== */}
+      {/* ===================== 一级视图：模型列表 (Model List) ===================== */}
       {activeViewMode === 'overview' && (
         <div className="h-full flex flex-col gap-3 overflow-y-auto pr-1">
           {/* 顶部统计与操作控制条 */}
@@ -1212,11 +1231,11 @@ paths:
               <div>
                 <div className="flex items-center gap-2">
                   <ApartmentOutlined className="text-xl text-blue-600" />
-                  <h2 className="text-base font-bold text-gray-900 m-0">主数据模型总览</h2>
+                  <h2 className="text-base font-bold text-gray-900 m-0">数据模型</h2>
                   <Tag color="blue">{allModels.length} 个模型</Tag>
                 </div>
                 <div className="text-xs text-gray-500 mt-1">
-                  企业级主数据模型顶层目录，统一规划核心主实体、扩展实体、域字典规范、物理数据表映射与业务约束。
+                  管理主数据模型及其实体、属性和业务规则。
                 </div>
               </div>
               <Space>
@@ -1229,7 +1248,7 @@ paths:
                   style={{ width: 220 }}
                 />
                 <Button type="primary" icon={<PlusOutlined />} onClick={handleOpenAddModel}>
-                  新建主数据模型
+                  新建模型
                 </Button>
               </Space>
             </div>
@@ -1695,8 +1714,41 @@ paths:
                             {
                               title: '显示长度',
                               dataIndex: 'displayWidth',
-                              width: 90,
+                              width: 85,
                               render: (v) => <span className="font-mono font-medium">{v ?? 50}</span>,
+                            },
+                            {
+                              title: '安全分级 / 加密脱敏',
+                              key: 'security_spec',
+                              width: 210,
+                              render: (_, r) => {
+                                const lvl = r.securityLevel || (r.encrypted ? 'CONFIDENTIAL' : r.maskRule && r.maskRule !== 'none' ? 'SENSITIVE' : 'PUBLIC');
+                                const meta = SECURITY_LEVEL_META[lvl];
+                                const ruleOpt = MASK_RULE_OPTIONS.find((o) => o.value === r.maskRule);
+                                return (
+                                  <div className="flex flex-wrap items-center gap-1">
+                                    <Tooltip title={meta.description}>
+                                      <Tag color={meta.color} className="m-0 text-[11px]">
+                                        {meta.shortLabel}
+                                      </Tag>
+                                    </Tooltip>
+                                    {r.encrypted && (
+                                      <Tooltip title={`AES-256-GCM 密文存储 + 伴生盲索引列 ${r.name.toLowerCase()}_bidx`}>
+                                        <Tag color="purple" icon={<LockOutlined />} className="m-0 text-[10px]">
+                                          AES+盲索引
+                                        </Tag>
+                                      </Tooltip>
+                                    )}
+                                    {r.maskRule && r.maskRule !== 'none' && (
+                                      <Tooltip title={`脱敏示例: ${ruleOpt?.sampleInput} → ${ruleOpt?.sampleOutput}`}>
+                                        <Tag color="cyan" className="m-0 text-[10px] font-mono">
+                                          {r.maskRule}
+                                        </Tag>
+                                      </Tooltip>
+                                    )}
+                                  </div>
+                                );
+                              },
                             },
                             {
                               title: '排序 / 操作',
@@ -1977,7 +2029,7 @@ paths:
 
       {/* ===================== 模态弹窗：新建 / 编辑模型 ===================== */}
       <Modal
-        title={modelModalMode === 'add' ? '新建主数据模型' : '编辑主数据模型信息'}
+        title={modelModalMode === 'add' ? '新建模型' : '编辑模型'}
         open={modelModalOpen}
         onCancel={() => setModelModalOpen(false)}
         onOk={handleSaveModel}
@@ -2519,6 +2571,117 @@ paths:
                 </Form.Item>
               </Col>
             </Row>
+          </div>
+
+          {/* 6. 数据安全分级、存储加密与动态脱敏策略 */}
+          <div className="bg-purple-50/60 border border-purple-200 rounded p-2.5 mt-2.5">
+            <div className="text-xs font-semibold text-purple-900 mb-2 flex items-center justify-between">
+              <span>S1. 数据安全分级、AES-256 落库加密与动态脱敏策略</span>
+              <Tag color="purple" className="m-0 text-[10px]">元数据驱动全链路生效</Tag>
+            </div>
+            <Row gutter={12}>
+              <Col span={12}>
+                <Form.Item
+                  name="securityLevel"
+                  label="敏感安全分级 (Security Level)"
+                  initialValue="PUBLIC"
+                >
+                  <Select
+                    disabled={editingAttrName === 'Code' || editingAttrName === 'Name'}
+                    onChange={(lvl) => {
+                      if (lvl === 'CONFIDENTIAL') {
+                        attrForm.setFieldValue('encrypted', true);
+                        if (!attrForm.getFieldValue('maskRule') || attrForm.getFieldValue('maskRule') === 'none') {
+                          attrForm.setFieldValue('maskRule', attrForm.getFieldValue('dataType') === 'Number' ? 'amount' : 'idcard');
+                        }
+                      } else if (lvl === 'SENSITIVE') {
+                        if (!attrForm.getFieldValue('maskRule') || attrForm.getFieldValue('maskRule') === 'none') {
+                          attrForm.setFieldValue('maskRule', attrForm.getFieldValue('dataType') === 'Number' ? 'amount' : 'phone');
+                        }
+                      } else if (lvl === 'PUBLIC') {
+                        attrForm.setFieldValue('encrypted', false);
+                        attrForm.setFieldValue('maskRule', 'none');
+                      }
+                    }}
+                    options={Object.entries(SECURITY_LEVEL_META).map(([k, v]) => ({
+                      value: k,
+                      label: v.label,
+                    }))}
+                  />
+                </Form.Item>
+              </Col>
+              <Col span={12}>
+                <Form.Item
+                  name="maskRule"
+                  label="动态脱敏掩码算法 (Mask Rule)"
+                  initialValue="none"
+                >
+                  <Select
+                    disabled={editingAttrName === 'Code' || editingAttrName === 'Name'}
+                    options={MASK_RULE_OPTIONS.map((o) => ({
+                      value: o.value,
+                      label: o.label,
+                    }))}
+                  />
+                </Form.Item>
+              </Col>
+            </Row>
+            <Form.Item
+              noStyle
+              shouldUpdate={(prev, cur) =>
+                prev.securityLevel !== cur.securityLevel ||
+                prev.encrypted !== cur.encrypted ||
+                prev.maskRule !== cur.maskRule ||
+                prev.name !== cur.name
+              }
+            >
+              {({ getFieldValue }) => {
+                const secLvl = (getFieldValue('securityLevel') || 'PUBLIC') as keyof typeof SECURITY_LEVEL_META;
+                const isEnc = secLvl === 'CONFIDENTIAL' || !!getFieldValue('encrypted');
+                const ruleVal = getFieldValue('maskRule') || 'none';
+                const fieldName = (getFieldValue('name') || 'attr_col').toLowerCase();
+                const matchedOpt = MASK_RULE_OPTIONS.find((o) => o.value === ruleVal);
+                const sampleRaw = matchedOpt?.sampleInput || '13812345678';
+                return (
+                  <div className="flex flex-col gap-1.5">
+                    <Row gutter={12} align="middle">
+                      <Col span={12}>
+                        <Form.Item
+                          name="encrypted"
+                          label="落库加密 (AES-256-GCM + 盲索引)"
+                          valuePropName="checked"
+                          className="mb-0"
+                        >
+                          <Switch
+                            checkedChildren="密文+盲索引"
+                            unCheckedChildren="明文存储"
+                            disabled={editingAttrName === 'Code' || editingAttrName === 'Name' || secLvl === 'CONFIDENTIAL'}
+                          />
+                        </Form.Item>
+                      </Col>
+                      <Col span={12}>
+                        <div className="text-[11px] bg-white border border-purple-100 rounded px-2 py-1 text-gray-600">
+                          <span>掩码预览：</span>
+                          <span className="font-mono text-gray-400 line-through mr-1">{sampleRaw}</span>
+                          <span>→</span>
+                          <span className="font-mono font-semibold text-purple-700 ml-1">
+                            {maskValueByRule(sampleRaw, ruleVal)}
+                          </span>
+                        </div>
+                      </Col>
+                    </Row>
+                    <div className="text-[11px] text-purple-800 leading-snug">
+                      {SECURITY_LEVEL_META[secLvl]?.description}
+                      {isEnc && (
+                        <span className="block font-mono text-[10px] text-purple-700 mt-0.5">
+                          DDL 预览：主列存储 ENC:v1:... 随机密文，自动维护伴生列 {fieldName}_bidx (HMAC-SHA256) 支撑唯一性规则与精确检索。
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              }}
+            </Form.Item>
           </div>
         </Form>
       </Modal>

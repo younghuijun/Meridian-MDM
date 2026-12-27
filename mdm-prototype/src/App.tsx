@@ -10,6 +10,7 @@ import {
   DatabaseOutlined,
   MenuFoldOutlined,
   MenuUnfoldOutlined,
+  SafetyOutlined,
   SettingOutlined,
   UserOutlined,
 } from '@ant-design/icons';
@@ -17,10 +18,12 @@ import { applyThemeCssVars, MDM_THEMES } from './themes';
 import {
   INITIAL_ANNOTATIONS,
   INITIAL_API_KEYS,
+  INITIAL_AUDIT_LOGS,
   INITIAL_BATCHES,
   INITIAL_COLLECTIONS,
   INITIAL_DATA,
   INITIAL_FLAGS,
+  INITIAL_MQ_CONNECTORS,
   INITIAL_PUSH_TARGETS,
   INITIAL_ROLES,
   INITIAL_RULES,
@@ -31,11 +34,13 @@ import {
   MODEL_META,
 } from './data/mdmStore';
 import type {
+  AuditLogItem,
   BusinessRule,
   MdsCollectionDef,
   MemberRecord,
   ModelKey,
   ModelMeta,
+  MqConnector,
   SubscriptionApiKey,
   ThemeKey,
   ValidationLaunchRequest,
@@ -73,9 +78,20 @@ export default function App() {
   const [batches, setBatches] = useState(INITIAL_BATCHES);
   const [subscriptions, setSubscriptions] = useState(INITIAL_SUBSCRIPTIONS);
   const [apiKeys, setApiKeys] = useState<SubscriptionApiKey[]>(INITIAL_API_KEYS);
+  const [mqConnectors, setMqConnectors] = useState<MqConnector[]>(INITIAL_MQ_CONNECTORS);
   const [pushTargets, setPushTargets] = useState(INITIAL_PUSH_TARGETS);
   const [roles, setRoles] = useState(INITIAL_ROLES);
   const [users, setUsers] = useState(INITIAL_USERS);
+  const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>(INITIAL_AUDIT_LOGS);
+  const [currentUserId, setCurrentUserId] = useState<string>(INITIAL_USERS[0]?.id || 'u1');
+
+  const currentUser = users.find((u) => u.id === currentUserId) || users[0];
+  const currentRole =
+    roles.find((r) => currentUser?.roleIds?.includes(r.id)) || roles[0];
+
+  const handleAddAuditLog = (log: AuditLogItem) => {
+    setAuditLogs((prev) => [log, ...prev]);
+  };
 
   // 统一全量业务规则校验工作台状态
   const [validationReports, setValidationReports] = useState<ValidationRunReport[]>([]);
@@ -269,10 +285,10 @@ export default function App() {
             {!collapsed && (
               <div className="leading-tight overflow-hidden whitespace-nowrap">
                 <div className={`font-semibold text-[13px] truncate ${themeSpec.siderTheme === 'dark' ? 'text-white' : 'text-gray-900'}`}>
-                  企业级 MDM 平台原型
+                  Meridian
                 </div>
                 <div className={`text-[10px] truncate ${themeSpec.siderTheme === 'dark' ? 'text-gray-400' : 'text-gray-500'}`}>
-                  {themeSpec.badge}
+                  主数据管理
                 </div>
               </div>
             )}
@@ -304,23 +320,23 @@ export default function App() {
 
         <Layout>
           <Header
-            className="px-4 flex items-center justify-between"
+            className="px-3 flex items-center justify-between gap-2 overflow-hidden"
             style={{
               height: 54,
-              lineHeight: '54px',
+              lineHeight: 'normal',
               background: themeSpec.headerBg,
               borderBottom: `1px solid ${themeSpec.headerBorder}`,
             }}
           >
             {navKey === 'modeling' ? (
-              <Space size={10}>
+              <div className="flex items-center gap-2 min-w-0 whitespace-nowrap">
                 <Button
                   type="text"
                   size="middle"
                   icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
                   onClick={() => setCollapsed(!collapsed)}
-                  className="flex items-center justify-center text-gray-600 hover:text-gray-900"
-                  style={{ fontSize: 16, width: 32, height: 32 }}
+                  className="flex items-center justify-center text-gray-600 hover:text-gray-900 shrink-0"
+                  style={{ fontSize: 16, width: 30, height: 30 }}
                   title={collapsed ? '展开侧边导航' : '折叠侧边导航'}
                 />
                 {modelingViewMode === 'studio' ? (
@@ -330,26 +346,26 @@ export default function App() {
                       size="small"
                       icon={<ArrowLeftOutlined />}
                       onClick={() => setModelingViewMode('overview')}
-                      className="font-medium p-0 text-blue-600 hover:text-blue-700 flex items-center"
+                      className="font-medium p-0 text-blue-600 hover:text-blue-700 flex items-center shrink-0"
                     >
-                      返回模型总览
+                      返回模型列表
                     </Button>
                     <span className="text-gray-300">/</span>
-                    <span className="font-semibold text-sm">主数据模型管理</span>
+                    <span className="font-semibold text-sm whitespace-nowrap">主数据模型管理</span>
                     <span className="text-gray-300">/</span>
-                    <Space size={6}>
-                      <span className="text-xs text-gray-500">主数据模型:</span>
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs text-gray-500 whitespace-nowrap">模型:</span>
                       <Select
                         size="small"
                         value={activeModelKey}
-                        style={{ width: 220 }}
+                        style={{ width: 195 }}
                         onChange={handleModelChange}
                         options={Object.values(models).map((m) => ({
                           label: m.cnName,
                           value: m.key,
                         }))}
                       />
-                    </Space>
+                    </div>
                     <span className="text-gray-300">|</span>
                     <Tag color="cyan" className="m-0 text-[11px]">
                       实体设计器 (Studio)
@@ -357,46 +373,46 @@ export default function App() {
                   </>
                 ) : (
                   <>
-                    <span className="font-semibold text-sm">主数据模型管理</span>
+                    <span className="font-semibold text-sm whitespace-nowrap">主数据模型管理</span>
                     <span className="text-gray-300">/</span>
                     <Tag color="blue" className="m-0 text-[11px] font-medium">
-                      模型总览大厅
+                      模型列表
                     </Tag>
                   </>
                 )}
-              </Space>
+              </div>
             ) : (
-              <Space size={12}>
+              <div className="flex items-center gap-2.5 min-w-0 whitespace-nowrap">
                 <Button
                   type="text"
                   size="middle"
                   icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
                   onClick={() => setCollapsed(!collapsed)}
-                  className="flex items-center justify-center text-gray-600 hover:text-gray-900"
-                  style={{ fontSize: 16, width: 32, height: 32 }}
+                  className="flex items-center justify-center text-gray-600 hover:text-gray-900 shrink-0"
+                  style={{ fontSize: 16, width: 30, height: 30 }}
                   title={collapsed ? '展开侧边导航' : '折叠侧边导航'}
                 />
-                <span className="font-semibold text-sm">{currentTitle}</span>
-                <span className="text-gray-300">|</span>
-                <Space size={6}>
-                  <span className="text-xs text-gray-500">主数据模型:</span>
+                <span className="font-semibold text-sm whitespace-nowrap shrink-0">{currentTitle}</span>
+                <span className="text-gray-300 shrink-0">|</span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <span className="text-xs text-gray-500 whitespace-nowrap">模型:</span>
                   <Select
                     size="small"
                     value={activeModelKey}
-                    style={{ width: 220 }}
+                    style={{ width: 195 }}
                     onChange={handleModelChange}
                     options={Object.values(models).map((m) => ({
                       label: m.cnName,
                       value: m.key,
                     }))}
                   />
-                </Space>
-                <Space size={6}>
-                  <span className="text-xs text-gray-500">当前版本:</span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <span className="text-xs text-gray-500 whitespace-nowrap">版本:</span>
                   <Select
                     size="small"
                     value={currentVersion.id}
-                    style={{ width: 220 }}
+                    style={{ width: 165 }}
                     onChange={setCurrentVersionId}
                     options={modelVersions.map((v) => ({
                       label: (
@@ -413,18 +429,18 @@ export default function App() {
                       value: v.id,
                     }))}
                   />
-                </Space>
-              </Space>
+                </div>
+              </div>
             )}
 
-            <Space size={14}>
+            <div className="flex items-center gap-2.5 shrink-0 whitespace-nowrap">
               <Tooltip title={themeSpec.description}>
-                <Space size={6}>
+                <div className="flex items-center gap-1.5">
                   <BgColorsOutlined style={{ color: themeSpec.primary }} />
                   <Select
                     size="small"
                     value={themeKey}
-                    style={{ width: 155 }}
+                    style={{ width: 148 }}
                     onChange={(v) => setThemeKey(v as ThemeKey)}
                     options={Object.values(MDM_THEMES).map((t) => ({
                       label: (
@@ -439,13 +455,45 @@ export default function App() {
                       value: t.key,
                     }))}
                   />
-                </Space>
+                </div>
               </Tooltip>
-              <Space size={6}>
-                <Avatar size="small" icon={<UserOutlined />} style={{ background: themeSpec.primary }} />
-                <span className="text-xs font-medium">张明远</span>
-              </Space>
-            </Space>
+              <Tooltip title="切换当前登录用户/角色视角，实时验证 RBAC 列级动态脱敏、防回写与单次揭秘审计">
+                <div className="flex items-center gap-1.5">
+                  <Avatar size={24} icon={<UserOutlined />} style={{ background: themeSpec.primary }} className="shrink-0" />
+                  <Select
+                    size="small"
+                    value={currentUser?.id}
+                    style={{ width: 196 }}
+                    onChange={(uid) => setCurrentUserId(uid)}
+                    options={users
+                      .filter((u) => u.status === 'ACTIVE')
+                      .map((u) => {
+                        const r = roles.find((item) => u.roleIds.includes(item.id));
+                        return {
+                          value: u.id,
+                          label: (
+                            <Space size={4}>
+                              <span className="font-medium text-xs">{u.displayName}</span>
+                              <Tag
+                                color={
+                                  r?.code === 'ROLE_SUPER_ADMIN'
+                                    ? 'blue'
+                                    : r?.buttonPerms.includes('unmask_view')
+                                      ? 'purple'
+                                      : 'orange'
+                                }
+                                className="m-0 text-[10px]"
+                              >
+                                {r?.name.split(' (')[0] || '访客'}
+                              </Tag>
+                            </Space>
+                          ),
+                        };
+                      })}
+                  />
+                </div>
+              </Tooltip>
+            </div>
           </Header>
 
           <Content className="p-3 overflow-hidden" style={{ background: themeSpec.bodyBg }}>
@@ -463,6 +511,9 @@ export default function App() {
                 collections={collections}
                 onUpdateCollections={setCollections}
                 rules={rules}
+                currentRole={currentRole}
+                currentUser={currentUser}
+                onAddAuditLog={handleAddAuditLog}
                 onOpenValidation={handleOpenValidation}
                 explorerFocusRequest={explorerFocusRequest}
                 onConsumeFocusRequest={() => setExplorerFocusRequest(null)}
@@ -504,6 +555,8 @@ export default function App() {
                 onUpdateSubscriptions={setSubscriptions}
                 apiKeys={apiKeys}
                 onUpdateApiKeys={setApiKeys}
+                mqConnectors={mqConnectors}
+                onUpdateMqConnectors={setMqConnectors}
                 pushTargets={pushTargets}
                 onUpdatePushTargets={setPushTargets}
               />
@@ -525,7 +578,16 @@ export default function App() {
               />
             )}
             {navKey === 'system' && (
-              <SystemModule roles={roles} onUpdateRoles={setRoles} users={users} onUpdateUsers={setUsers} />
+              <SystemModule
+                models={models}
+                roles={roles}
+                onUpdateRoles={setRoles}
+                users={users}
+                onUpdateUsers={setUsers}
+                auditLogs={auditLogs}
+                onAddAuditLog={handleAddAuditLog}
+                currentUser={currentUser}
+              />
             )}
           </Content>
         </Layout>

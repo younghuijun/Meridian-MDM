@@ -83,3 +83,4 @@ REST 控制器挂载在 `/api/v1/{modeling,versions,rules,explorer,integration}`
 ### 前端对接状态（`mdm-frontend/`）
 - **已对接后端 API**（`src/api/{modelingApi,ruleApi,explorerApi,versionApi,integrationApi}.ts`）：`App.tsx` 启动加载、`ExplorerModule.tsx`（网格、启停状态、派生层级树、集合、抽屉 CRUD/重验/批注/历史回滚）、`ModelingModule.tsx`、`components/rules/{RuleStudioPanel,RuleDesignerDrawer}.tsx`、`components/validation/ValidationRunnerDrawer.tsx`、`VersionModule.tsx`（含封版门禁与旗标切换），以及 `IntegrationModule.tsx`（双通道导入向导、暂存明细修正合并、订阅视图与下游推送）。
 - **尚未对接**（仍由 `src/data/mdmStore.ts` 本地状态驱动）：`SystemModule.tsx`。
+- **原型先行验证完成、待同步至后端与生产前端的能力**（已落地于 `mdm-prototype/`）：元数据驱动的数据安全分级（`securityLevel` 四级分类）、`encrypted`（AES-256-GCM 密文 + `<col>_bidx` 盲索引）、8 类 `maskRule` 动态脱敏、浏览器全链路 RBAC 脱敏/防回写保护/`unmask_view` 单次揭秘审计，以及数据订阅的 MQ 连接器与投递日志管理。

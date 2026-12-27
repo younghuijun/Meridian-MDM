@@ -18,6 +18,24 @@ export interface MdmThemeSpec {
   antdTheme: ThemeConfig;
 }
 
+const sharedTokens: NonNullable<ThemeConfig['token']> = {
+  colorText: '#202124',
+  colorTextSecondary: '#59636E',
+  colorBorder: '#E2E5E9',
+  colorSuccess: '#237B4B',
+  colorWarning: '#A15C00',
+  colorError: '#C42B32',
+  colorInfo: '#2458A6',
+  fontSize: 14,
+  fontSizeSM: 12,
+  lineHeight: 1.5,
+  borderRadius: 4,
+  borderRadiusSM: 3,
+  borderRadiusLG: 4,
+  controlHeight: 32,
+  controlHeightSM: 28,
+};
+
 export const MDM_THEMES: Record<ThemeKey, MdmThemeSpec> = {
   tech: {
     key: 'tech',
@@ -31,14 +49,13 @@ export const MDM_THEMES: Record<ThemeKey, MdmThemeSpec> = {
     headerBg: '#FFFFFF',
     headerBorder: '#E5E7EB',
     bodyBg: '#F4F6FA',
-    borderRadius: 6,
-    cardShadow: '0 1px 3px rgba(15, 23, 42, 0.06)',
+    borderRadius: 4,
+    cardShadow: 'none',
     antdTheme: {
       token: {
+        ...sharedTokens,
         colorPrimary: '#1677FF',
-        borderRadius: 6,
         colorBgLayout: '#F4F6FA',
-        fontSize: 13,
       },
     },
   },
@@ -58,13 +75,9 @@ export const MDM_THEMES: Record<ThemeKey, MdmThemeSpec> = {
     cardShadow: 'none',
     antdTheme: {
       token: {
+        ...sharedTokens,
         colorPrimary: '#C31414',
-        colorWarning: '#D48806',
-        borderRadius: 2,
-        borderRadiusSM: 1,
-        borderRadiusLG: 2,
         colorBgLayout: '#F7F5F4',
-        fontSize: 13,
       },
     },
   },
@@ -81,15 +94,12 @@ export const MDM_THEMES: Record<ThemeKey, MdmThemeSpec> = {
     headerBorder: '#CBD5E1',
     bodyBg: '#F1F4F8',
     borderRadius: 4,
-    cardShadow: '0 1px 2px rgba(13, 59, 102, 0.08)',
+    cardShadow: 'none',
     antdTheme: {
       token: {
+        ...sharedTokens,
         colorPrimary: '#0D3B66',
-        colorError: '#8C1D24',
-        colorWarning: '#B45309',
-        borderRadius: 4,
         colorBgLayout: '#F1F4F8',
-        fontSize: 13,
       },
     },
   },
@@ -105,17 +115,13 @@ export const MDM_THEMES: Record<ThemeKey, MdmThemeSpec> = {
     headerBg: '#FFFFFF',
     headerBorder: '#EEF2FF',
     bodyBg: '#F8FAFC',
-    borderRadius: 10,
-    cardShadow: '0 4px 14px rgba(79, 70, 229, 0.07)',
+    borderRadius: 4,
+    cardShadow: 'none',
     antdTheme: {
       token: {
+        ...sharedTokens,
         colorPrimary: '#4F46E5',
-        colorSuccess: '#00B96B',
-        borderRadius: 10,
-        borderRadiusSM: 6,
-        borderRadiusLG: 12,
         colorBgLayout: '#F8FAFC',
-        fontSize: 13,
       },
     },
   },
@@ -124,6 +130,13 @@ export const MDM_THEMES: Record<ThemeKey, MdmThemeSpec> = {
 export function applyThemeCssVars(theme: MdmThemeSpec) {
   const root = document.documentElement;
   root.style.setProperty('--mdm-primary', theme.primary);
+  root.style.setProperty('--mdm-primary-bg', `${theme.primary}12`);
+  root.style.setProperty('--mdm-text', '#202124');
+  root.style.setProperty('--mdm-text-secondary', '#59636E');
+  root.style.setProperty('--mdm-border', '#E2E5E9');
+  root.style.setProperty('--mdm-success', '#237B4B');
+  root.style.setProperty('--mdm-warning', '#A15C00');
+  root.style.setProperty('--mdm-error', '#C42B32');
   root.style.setProperty('--mdm-sider-bg', theme.siderBg);
   root.style.setProperty('--mdm-header-bg', theme.headerBg);
   root.style.setProperty('--mdm-body-bg', theme.bodyBg);

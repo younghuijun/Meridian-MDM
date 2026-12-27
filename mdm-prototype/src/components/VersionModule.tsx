@@ -143,7 +143,7 @@ export const VersionModule: React.FC<VersionModuleProps> = ({
     <div className="flex flex-col gap-3 h-full overflow-y-auto">
       <Card
         size="small"
-        title={<Space><BranchesOutlined /><span>版本生命周期管理 ({modelKey})</span></Space>}
+        title={<Space><BranchesOutlined /><span>版本管理 ({modelKey})</span></Space>}
         extra={
           <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
             创建版本快照
@@ -154,7 +154,7 @@ export const VersionModule: React.FC<VersionModuleProps> = ({
           type="info"
           showIcon
           className="mb-3"
-          message="版本状态机规范：打开 (Open，可编辑) → 锁定 (Locked，只读核验，可解锁) → 提交封版 (Committed，永久冻结不可逆)"
+          message="可编辑版本可锁定；已锁定版本可解锁或封版。封版后不可修改。"
         />
         <Table<MdmVersion>
           size="small"
@@ -316,7 +316,7 @@ export const VersionModule: React.FC<VersionModuleProps> = ({
 
       <Card
         size="small"
-        title={<Space><TagOutlined /><span>版本标记映射 (Version Flags - 下游系统动态解耦)</span></Space>}
+        title={<Space><TagOutlined /><span>版本标记</span></Space>}
       >
         <Table<VersionFlag>
           size="small"

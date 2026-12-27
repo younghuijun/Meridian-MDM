@@ -8,6 +8,7 @@ import {
   Drawer,
   Form,
   Input,
+  InputNumber,
   Radio,
   Select,
   Space,
@@ -15,6 +16,7 @@ import {
   Tabs,
   Tag,
   Tooltip,
+  Transfer,
   Typography,
   message,
 } from 'antd';
@@ -24,6 +26,7 @@ import {
   AppstoreOutlined,
   CheckCircleFilled,
   ClockCircleOutlined,
+  CloudServerOutlined,
   CopyOutlined,
   DatabaseOutlined,
   DeleteOutlined,
@@ -35,11 +38,15 @@ import {
   SettingOutlined,
   TableOutlined,
 } from '@ant-design/icons';
+import { SECURITY_LEVEL_META } from '../../utils/securityMask';
 import type {
   MdmVersion,
   MdsCollectionDef,
   ModelKey,
   ModelMeta,
+  MqConnector,
+  MqKeyStrategy,
+  MqTriggerType,
   SubFilterCondition,
   SubFilterOperator,
   SubscriptionApiKey,
@@ -51,6 +58,8 @@ import type {
 import {
   buildFilterSummary,
   FORMATS_BY_OBJECT,
+  MQ_BROKER_META,
+  MQ_TRIGGER_META,
   normalizeSubscription,
   SUB_FILTER_OP_LABELS,
   SUBSCRIPTION_FORMAT_META,
@@ -69,6 +78,7 @@ interface SubscriptionDesignerDrawerProps {
   collections: MdsCollectionDef[];
   existingSubscriptions: SubscriptionView[];
   apiKeys: SubscriptionApiKey[];
+  mqConnectors: MqConnector[];
   onClose: () => void;
   onSave: (payload: { subscription: SubscriptionView; boundApiKeyIds: string[] }) => void;
 }
@@ -104,6 +114,7 @@ export const SubscriptionDesignerDrawer: React.FC<SubscriptionDesignerDrawerProp
   collections,
   existingSubscriptions,
   apiKeys,
+  mqConnectors,
   onClose,
   onSave,
 }) => {
@@ -137,6 +148,17 @@ export const SubscriptionDesignerDrawer: React.FC<SubscriptionDesignerDrawerProp
 
   // 授权绑定的 API Keys
   const [boundKeyIds, setBoundKeyIds] = useState<string[]>([]);
+  // MQ 分发配置
+  const [mqEnabled, setMqEnabled] = useState(false);
+  const [mqConnectorId, setMqConnectorId] = useState<string>('');
+  const [mqTopic, setMqTopic] = useState<string>('');
+  const [mqRoutingKeyOrTag, setMqRoutingKeyOrTag] = useState<string>('');
+  const [mqTriggers, setMqTriggers] = useState<MqTriggerType[]>([
+    'REALTIME_CHANGE',
+    'MANUAL_REPLAY',
+  ]);
+  const [mqKeyStrategy, setMqKeyStrategy] = useState<MqKeyStrategy>('ENTITY_CODE');
+  const [mqMaxRetries, setMqMaxRetries] = useState<number>(3);
 
   const currentModel = models[selModelKey] || Object.values(models)[0];
   const modelVersions = useMemo(
@@ -201,6 +223,20 @@ export const SubscriptionDesignerDrawer: React.FC<SubscriptionDesignerDrawerProp
       setBoundKeyIds(
         apiKeys.filter((k) => k.boundSubscriptionIds.includes(norm.id)).map((k) => k.id)
       );
+      const mqCfg = norm.mqConfig;
+      const hasMq = Boolean(mqCfg?.enabled || norm.protocols?.includes('MQ'));
+      const defaultConn = mqConnectors.find((c) => c.status === 'Active') || mqConnectors[0];
+      setMqEnabled(hasMq);
+      setMqConnectorId(mqCfg?.connectorId || defaultConn?.id || '');
+      setMqTopic(mqCfg?.topic || `mdm.sub.${norm.viewCode}`);
+      setMqRoutingKeyOrTag(mqCfg?.routingKeyOrTag || '');
+      setMqTriggers(
+        mqCfg?.triggers && mqCfg.triggers.length > 0
+          ? mqCfg.triggers
+          : ['REALTIME_CHANGE', 'MANUAL_REPLAY']
+      );
+      setMqKeyStrategy(mqCfg?.keyStrategy || 'ENTITY_CODE');
+      setMqMaxRetries(mqCfg?.maxRetries ?? 3);
       setFieldSearch('');
     } else {
       const initModelKey = models[defaultModelKey] ? defaultModelKey : Object.keys(models)[0];
@@ -225,16 +261,33 @@ export const SubscriptionDesignerDrawer: React.FC<SubscriptionDesignerDrawerProp
       setSelectedFields(defaultAttrs.length > 0 ? defaultAttrs : ['Code', 'Name']);
       setMaskedFields(
         (firstEnt?.attributes || [])
-          .filter((a) => a.maskRule && a.maskRule !== 'none')
+          .filter(
+            (a) =>
+              (a.maskRule && a.maskRule !== 'none') ||
+              a.securityLevel === 'SENSITIVE' ||
+              a.securityLevel === 'CONFIDENTIAL'
+          )
           .map((a) => a.name)
       );
       setFilterLogic('AND');
       setFilterConditions([]);
       const firstActiveKey = apiKeys.find((k) => k.status === 'Active');
       setBoundKeyIds(firstActiveKey ? [firstActiveKey.id] : []);
-      setViewCode(
-        suggestViewCode(initModelKey, 'ENTITY', firstEnt?.key || 'entity', 'LEAF_CURRENT')
+      const initCode = suggestViewCode(
+        initModelKey,
+        'ENTITY',
+        firstEnt?.key || 'entity',
+        'LEAF_CURRENT'
       );
+      setViewCode(initCode);
+      const defaultConn = mqConnectors.find((c) => c.status === 'Active') || mqConnectors[0];
+      setMqEnabled(false);
+      setMqConnectorId(defaultConn?.id || '');
+      setMqTopic(`mdm.sub.${initCode}`);
+      setMqRoutingKeyOrTag('');
+      setMqTriggers(['REALTIME_CHANGE', 'MANUAL_REPLAY']);
+      setMqKeyStrategy('ENTITY_CODE');
+      setMqMaxRetries(3);
       setFieldSearch('');
     }
   }, [open, editingSub, defaultModelKey, models, versions, flags, apiKeys]);
@@ -271,7 +324,16 @@ export const SubscriptionDesignerDrawer: React.FC<SubscriptionDesignerDrawerProp
     }
     const attrs = (firstEnt?.attributes || []).map((a) => a.name);
     setSelectedFields(attrs.length > 0 ? attrs : ['Code', 'Name']);
-    setMaskedFields([]);
+    setMaskedFields(
+      (firstEnt?.attributes || [])
+        .filter(
+          (a) =>
+            (a.maskRule && a.maskRule !== 'none') ||
+            a.securityLevel === 'SENSITIVE' ||
+            a.securityLevel === 'CONFIDENTIAL'
+        )
+        .map((a) => a.name)
+    );
     setFilterConditions([]);
   };
 
@@ -311,7 +373,14 @@ export const SubscriptionDesignerDrawer: React.FC<SubscriptionDesignerDrawerProp
     if (ent && objectType === 'ENTITY') {
       setSelectedFields(ent.attributes.map((a) => a.name));
       setMaskedFields(
-        ent.attributes.filter((a) => a.maskRule && a.maskRule !== 'none').map((a) => a.name)
+        ent.attributes
+          .filter(
+            (a) =>
+              (a.maskRule && a.maskRule !== 'none') ||
+              a.securityLevel === 'SENSITIVE' ||
+              a.securityLevel === 'CONFIDENTIAL'
+          )
+          .map((a) => a.name)
       );
     }
   };
@@ -482,7 +551,18 @@ export const SubscriptionDesignerDrawer: React.FC<SubscriptionDesignerDrawerProp
       filterLogic,
       filterConditions: cleanConds,
       rowFilter: buildFilterSummary(cleanConds, filterLogic),
-      protocols: ['WEB_API'],
+      protocols: mqEnabled ? ['WEB_API', 'MQ'] : ['WEB_API'],
+      mqConfig: mqEnabled
+        ? {
+            enabled: true,
+            connectorId: mqConnectorId,
+            topic: mqTopic.trim() || `mdm.sub.${viewCode.trim().toLowerCase()}`,
+            routingKeyOrTag: mqRoutingKeyOrTag.trim() || undefined,
+            triggers: mqTriggers.length > 0 ? mqTriggers : ['REALTIME_CHANGE'],
+            keyStrategy: mqKeyStrategy,
+            maxRetries: mqMaxRetries || 3,
+          }
+        : undefined,
       subscribers: boundConsumerNames,
       status: enabled ? 'Active' : 'Disabled',
       createdBy: editingSub?.createdBy || '张明远',
@@ -946,11 +1026,19 @@ export const SubscriptionDesignerDrawer: React.FC<SubscriptionDesignerDrawerProp
                       disabled={attr.name === 'Code'}
                       className="text-xs m-0 truncate"
                     >
-                      <span title={`${attr.label} (${attr.name})`}>
-                        {attr.label}{' '}
+                      <span title={`${attr.label} (${attr.name})`} className="inline-flex items-center gap-1">
+                        <span>{attr.label}</span>
                         <Text type="secondary" className="text-[11px] font-mono">
                           ({attr.name})
                         </Text>
+                        {attr.securityLevel && attr.securityLevel !== 'PUBLIC' && (
+                          <Tag
+                            color={SECURITY_LEVEL_META[attr.securityLevel].color}
+                            className="m-0 text-[10px] px-1 leading-tight"
+                          >
+                            {SECURITY_LEVEL_META[attr.securityLevel].shortLabel}
+                          </Tag>
+                        )}
                       </span>
                     </Checkbox>
                   ))}
@@ -959,22 +1047,25 @@ export const SubscriptionDesignerDrawer: React.FC<SubscriptionDesignerDrawerProp
 
               <div className="mt-2.5">
                 <div className="text-xs text-gray-500 mb-1">
-                  敏感字段脱敏掩码（输出时自动掩码为 <code>****.**</code> 或脱敏串）
+                  敏感字段脱敏掩码（自动继承属性建模敏感分级与 8 类掩码规则，高敏密文列将先解密再按契约掩码输出）
                 </div>
                 <Select
                   size="small"
                   mode="multiple"
                   allowClear
                   className="w-full"
-                  placeholder="选择需要脱敏输出的字段（如 StandardCost）"
+                  placeholder="选择需要脱敏输出的字段（如 StandardCost、SupplierBankAccount）"
                   value={maskedFields}
                   onChange={setMaskedFields}
                   options={currentEntity.attributes
                     .filter((a) => selectedFields.includes(a.name) && a.name !== 'Code')
-                    .map((a) => ({
-                      label: `${a.label} (${a.name})`,
-                      value: a.name,
-                    }))}
+                    .map((a) => {
+                      const lvl = a.securityLevel || 'PUBLIC';
+                      return {
+                        label: `${a.label} (${a.name}) [${SECURITY_LEVEL_META[lvl].shortLabel}${a.maskRule && a.maskRule !== 'none' ? ` · ${a.maskRule}` : ''}]`,
+                        value: a.name,
+                      };
+                    })}
                 />
               </div>
             </div>
@@ -1065,6 +1156,11 @@ export const SubscriptionDesignerDrawer: React.FC<SubscriptionDesignerDrawerProp
                 <Tag color={boundKeyIds.length > 0 ? 'success' : 'warning'} className="m-0 text-[10px]">
                   {boundKeyIds.length > 0 ? `Web API · ${boundKeyIds.length} Key` : '未绑定 Key'}
                 </Tag>
+                {mqEnabled && (
+                  <Tag color="purple" className="m-0 text-[10px]">
+                    MQ 已启用
+                  </Tag>
+                )}
               </Space>
             ),
             children: (
@@ -1112,22 +1208,41 @@ export const SubscriptionDesignerDrawer: React.FC<SubscriptionDesignerDrawerProp
                     </div>
 
                     <div>
-                      <div className="text-xs text-gray-500 mb-1">
+                      <div className="text-xs text-gray-500 mb-1.5">
                         <LockOutlined className="mr-1" />
                         绑定授权访问的 API Key（仅已绑定且处于启用状态的 API Key 有权调用此 Web API）
                       </div>
-                      <Select
-                        size="small"
-                        mode="multiple"
-                        allowClear
-                        className="w-full"
-                        placeholder="勾选允许访问此订阅服务的下游 API Key 凭证"
-                        value={boundKeyIds}
-                        onChange={setBoundKeyIds}
-                        options={apiKeys.map((k) => ({
-                          label: `${k.name} (${k.keyPrefix}...) [${k.status === 'Active' ? '启用' : '已禁用'}]`,
-                          value: k.id,
+                      <Transfer
+                        dataSource={apiKeys.map((k) => ({
+                          key: k.id,
+                          title: k.name,
+                          description: `${k.consumerSystem || ''} ${k.keyPrefix}`,
+                          status: k.status,
+                          keyPrefix: k.keyPrefix,
+                          consumerSystem: k.consumerSystem,
                         }))}
+                        titles={['待选 API Key', '已授权 API Key']}
+                        showSearch
+                        filterOption={(inputValue, item) =>
+                          `${item.title} ${item.description}`.toLowerCase().includes(inputValue.toLowerCase())
+                        }
+                        targetKeys={boundKeyIds}
+                        onChange={(nextTargetKeys) => setBoundKeyIds(nextTargetKeys.map(String))}
+                        listStyle={{ width: '46%', height: 240 }}
+                        render={(item) => (
+                          <Space size={4} className="text-xs">
+                            <Tag
+                              color={item.status === 'Active' ? 'blue' : 'default'}
+                              className="m-0 text-[10px] leading-4 px-1"
+                            >
+                              {item.status === 'Active' ? '启用' : '禁用'}
+                            </Tag>
+                            <span className="font-medium">{item.title}</span>
+                            <span className="text-[11px] font-mono text-gray-400">
+                              ({item.keyPrefix}...)
+                            </span>
+                          </Space>
+                        )}
                       />
                       {boundKeyIds.length === 0 && (
                         <Alert
@@ -1141,7 +1256,148 @@ export const SubscriptionDesignerDrawer: React.FC<SubscriptionDesignerDrawerProp
                   </div>
                 </Card>
 
-                {/* 2. DB View (ETL) 分发配置（暂时搁置） */}
+                {/* 2. MQ 消息队列分发配置 */}
+                <Card
+                  size="small"
+                  className={`shadow-none ${mqEnabled ? 'border-purple-300' : 'bg-gray-50/70'}`}
+                  title={
+                    <Space size={6}>
+                      <CloudServerOutlined className={mqEnabled ? 'text-purple-600' : 'text-gray-400'} />
+                      <span className={mqEnabled ? 'text-gray-800' : 'text-gray-500'}>
+                        MQ 消息队列（事件驱动主动推送）
+                      </span>
+                      <Tag color={mqEnabled ? 'purple' : 'default'} className="m-0 text-[11px]">
+                        {mqEnabled ? '已开启' : '未启用'}
+                      </Tag>
+                    </Space>
+                  }
+                  extra={
+                    <Switch
+                      size="small"
+                      checked={mqEnabled}
+                      onChange={(checked) => {
+                        setMqEnabled(checked);
+                        if (checked && !mqTopic.trim() && viewCode) {
+                          setMqTopic(`mdm.sub.${viewCode}`);
+                        }
+                      }}
+                      checkedChildren="开启"
+                      unCheckedChildren="关闭"
+                    />
+                  }
+                >
+                  {mqEnabled ? (
+                    <div className="flex flex-col gap-3">
+                      <div className="grid grid-cols-12 gap-3">
+                        <div className="col-span-6">
+                          <div className="text-xs text-gray-500 mb-1">选择 MQ 连接器（Broker）</div>
+                          <Select
+                            size="small"
+                            className="w-full"
+                            placeholder="请选择已配置的 MQ 连接器"
+                            value={mqConnectorId || undefined}
+                            onChange={setMqConnectorId}
+                            options={mqConnectors.map((c) => ({
+                              label: `${c.name} [${MQ_BROKER_META[c.brokerType].label}]${
+                                c.status !== 'Active' ? ' (已禁用)' : ''
+                              }`,
+                              value: c.id,
+                            }))}
+                          />
+                        </div>
+                        <div className="col-span-6">
+                          <div className="text-xs text-gray-500 mb-1">
+                            {
+                              MQ_BROKER_META[
+                                mqConnectors.find((c) => c.id === mqConnectorId)?.brokerType || 'KAFKA'
+                              ].topicLabel
+                            }
+                          </div>
+                          <Input
+                            size="small"
+                            className="font-mono text-xs"
+                            placeholder={`如 mdm.sub.${viewCode || 'product'}`}
+                            value={mqTopic}
+                            onChange={(e) => setMqTopic(e.target.value)}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-12 gap-3">
+                        <div className="col-span-4">
+                          <div className="text-xs text-gray-500 mb-1">
+                            {
+                              MQ_BROKER_META[
+                                mqConnectors.find((c) => c.id === mqConnectorId)?.brokerType || 'KAFKA'
+                              ].routingLabel
+                            }
+                          </div>
+                          <Input
+                            size="small"
+                            className="font-mono text-xs"
+                            placeholder="可选，留空按默认路由"
+                            value={mqRoutingKeyOrTag}
+                            onChange={(e) => setMqRoutingKeyOrTag(e.target.value)}
+                          />
+                        </div>
+                        <div className="col-span-5">
+                          <div className="text-xs text-gray-500 mb-1">消息分区键策略（保证顺序性）</div>
+                          <Select
+                            size="small"
+                            className="w-full"
+                            value={mqKeyStrategy}
+                            onChange={(v) => setMqKeyStrategy(v as MqKeyStrategy)}
+                            options={[
+                              { label: '按实体与成员编码 (entityKey:code)', value: 'ENTITY_CODE' },
+                              { label: '按订阅标识 (subscriptionCode)', value: 'SUBSCRIPTION_CODE' },
+                              { label: '不指定 Key（轮询分区）', value: 'NONE' },
+                            ]}
+                          />
+                        </div>
+                        <div className="col-span-3">
+                          <div className="text-xs text-gray-500 mb-1">失败最大重试次数</div>
+                          <InputNumber
+                            size="small"
+                            min={0}
+                            max={10}
+                            className="w-full"
+                            value={mqMaxRetries}
+                            onChange={(v) => setMqMaxRetries(Number(v ?? 3))}
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <div className="text-xs text-gray-500 mb-1.5">触发推送时机</div>
+                        <Checkbox.Group
+                          value={mqTriggers}
+                          onChange={(vals) => setMqTriggers(vals as MqTriggerType[])}
+                        >
+                          <Space direction="vertical" size={4}>
+                            {(['REALTIME_CHANGE', 'VERSION_COMMIT', 'MANUAL_REPLAY'] as MqTriggerType[]).map(
+                              (t) => (
+                                <Checkbox key={t} value={t} className="text-xs">
+                                  <span className="font-medium text-gray-700">
+                                    {MQ_TRIGGER_META[t].label}
+                                  </span>
+                                  <span className="text-[11px] text-gray-400 ml-1.5">
+                                    — {MQ_TRIGGER_META[t].desc}
+                                  </span>
+                                </Checkbox>
+                              )
+                            )}
+                          </Space>
+                        </Checkbox.Group>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="text-xs text-gray-400">
+                      开启后，可在成员实时变更、版本封版切标或手工补推时，基于 Transactional Outbox 将符合本订阅格式（含脱敏与行过滤）的 CloudEvents JSON 消息主动推送至 Kafka / RabbitMQ / RocketMQ。
+                    </div>
+                  )}
+                </Card>
+
+                {/* 3. DB View (ETL) 分发配置（暂时搁置） */}
                 <Card
                   size="small"
                   className="shadow-none bg-gray-50/70 border-dashed"
@@ -1170,38 +1426,6 @@ export const SubscriptionDesignerDrawer: React.FC<SubscriptionDesignerDrawerProp
                   </div>
                   <div className="text-[11px] text-gray-400 mt-2">
                     说明：本期暂不自动生成数据库物理视图，后续版本将支持在 PostgreSQL 独立只读 Schema 中自动维护视图并随版本标记无感切版。
-                  </div>
-                </Card>
-
-                {/* 3. MQ 消息队列分发配置（暂时搁置） */}
-                <Card
-                  size="small"
-                  className="shadow-none bg-gray-50/70 border-dashed"
-                  title={
-                    <Space size={6}>
-                      <ClockCircleOutlined className="text-gray-400" />
-                      <span className="text-gray-500">MQ 消息队列（事件驱动推送）</span>
-                      <Tag className="m-0 text-[11px]">暂时搁置 · 后续支持</Tag>
-                    </Space>
-                  }
-                >
-                  <div className="grid grid-cols-12 gap-3 items-center opacity-75">
-                    <div className="col-span-4">
-                      <div className="text-xs text-gray-400 mb-1">触发方式</div>
-                      <Input size="small" disabled value="成员变更 / 版本切标" />
-                    </div>
-                    <div className="col-span-8">
-                      <div className="text-xs text-gray-400 mb-1">规划 Topic / Stream</div>
-                      <Input
-                        size="small"
-                        disabled
-                        value={`mdm.dist.${viewCode || '<view_code>'}`}
-                        className="font-mono"
-                      />
-                    </div>
-                  </div>
-                  <div className="text-[11px] text-gray-400 mt-2">
-                    说明：本期暂不启用消息队列事件推送，后续版本将基于 Transactional Outbox + SPI 接入 Kafka / RabbitMQ / Redis Stream。
                   </div>
                 </Card>
               </div>

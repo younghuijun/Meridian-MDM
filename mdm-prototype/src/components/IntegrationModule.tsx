@@ -21,6 +21,9 @@ import {
 } from 'antd';
 import {
   ApiOutlined,
+  CheckCircleOutlined,
+  CloseCircleOutlined,
+  CloudServerOutlined,
   CloudUploadOutlined,
   CopyOutlined,
   DatabaseOutlined,
@@ -40,6 +43,7 @@ import {
   INITIAL_COLLECTIONS,
   INITIAL_ETL_STAGING_POOL,
   INITIAL_FLAGS,
+  INITIAL_MQ_CONNECTORS,
   INITIAL_TRANSACTIONS,
   MODEL_META,
 } from '../data/mdmStore';
@@ -52,6 +56,7 @@ import type {
   MemberRecord,
   ModelKey,
   ModelMeta,
+  MqConnector,
   PushTarget,
   SubscriptionApiKey,
   SubscriptionObjectType,
@@ -64,6 +69,7 @@ import {
   generateRandomApiKey,
   getSubscriptionSourceLabel,
   maskApiKeyDisplay,
+  MQ_BROKER_META,
   normalizeSubscription,
   resolveSubscriptionVersion,
   SUBSCRIPTION_FORMAT_META,
@@ -71,6 +77,7 @@ import {
 } from '../utils/subscriptionEngine';
 import { ApiKeyManagerModal } from './integration/ApiKeyManagerModal';
 import { ImportWizardModal } from './integration/ImportWizardModal';
+import { MqConnectorModal } from './integration/MqConnectorModal';
 import { StagingDetailDrawer } from './integration/StagingDetailDrawer';
 import { SubscriptionDesignerDrawer } from './integration/SubscriptionDesignerDrawer';
 import { SubscriptionPreviewDrawer } from './integration/SubscriptionPreviewDrawer';
@@ -95,6 +102,8 @@ interface IntegrationModuleProps {
   onUpdateSubscriptions: (subs: SubscriptionView[]) => void;
   apiKeys?: SubscriptionApiKey[];
   onUpdateApiKeys?: (keys: SubscriptionApiKey[]) => void;
+  mqConnectors?: MqConnector[];
+  onUpdateMqConnectors?: (connectors: MqConnector[]) => void;
   pushTargets?: PushTarget[];
   onUpdatePushTargets?: (targets: PushTarget[]) => void;
 }
@@ -117,11 +126,16 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
   onUpdateSubscriptions,
   apiKeys: externalApiKeys,
   onUpdateApiKeys,
+  mqConnectors: externalMqConnectors,
+  onUpdateMqConnectors,
 }) => {
   const resolvedModels = models && Object.keys(models).length > 0 ? models : MODEL_META;
   const [localApiKeys, setLocalApiKeys] = useState<SubscriptionApiKey[]>(INITIAL_API_KEYS);
   const apiKeys = externalApiKeys || localApiKeys;
   const updateApiKeys = onUpdateApiKeys || setLocalApiKeys;
+  const [localMqConnectors, setLocalMqConnectors] = useState<MqConnector[]>(INITIAL_MQ_CONNECTORS);
+  const mqConnectors = externalMqConnectors || localMqConnectors;
+  const updateMqConnectors = onUpdateMqConnectors || setLocalMqConnectors;
 
   // 导入向导与暂存抽屉状态
   const [wizardOpen, setWizardOpen] = useState(false);
@@ -136,7 +150,7 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
   const [keyword, setKeyword] = useState<string>('');
 
   // 数据订阅与分发子视图及筛选状态
-  const [subViewTab, setSubViewTab] = useState<'services' | 'apikeys'>('services');
+  const [subViewTab, setSubViewTab] = useState<'services' | 'apikeys' | 'mq'>('services');
   const [subModelFilter, setSubModelFilter] = useState<string>('ALL');
   const [subObjectFilter, setSubObjectFilter] = useState<string>('ALL');
   const [subStatusFilter, setSubStatusFilter] = useState<string>('ALL');
@@ -149,6 +163,46 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
   const [previewDefaultTab, setPreviewDefaultTab] = useState<'preview' | 'sandbox'>('preview');
   const [apiKeyModalOpen, setApiKeyModalOpen] = useState(false);
   const [editingApiKey, setEditingApiKey] = useState<SubscriptionApiKey | null>(null);
+  const [mqModalOpen, setMqModalOpen] = useState(false);
+  const [editingMqConnector, setEditingMqConnector] = useState<MqConnector | null>(null);
+
+  const handleSaveMqConnector = (record: MqConnector) => {
+    const exists = mqConnectors.some((c) => c.id === record.id);
+    const next = exists
+      ? mqConnectors.map((c) => (c.id === record.id ? record : c))
+      : [record, ...mqConnectors];
+    updateMqConnectors(next);
+    setMqModalOpen(false);
+    setEditingMqConnector(null);
+    message.success(exists ? `已更新 MQ 连接器「${record.name}」` : `已创建 MQ 连接器「${record.name}」`);
+  };
+
+  const handleToggleMqConnectorStatus = (id: string, checked: boolean) => {
+    updateMqConnectors(
+      mqConnectors.map((c) => (c.id === id ? { ...c, status: checked ? 'Active' : 'Disabled' } : c))
+    );
+    message.success(checked ? 'MQ 连接器已启用' : 'MQ 连接器已禁用，关联订阅推送将进入死信');
+  };
+
+  const handleDeleteMqConnector = (target: MqConnector) => {
+    updateMqConnectors(mqConnectors.filter((c) => c.id !== target.id));
+    message.success(`已删除 MQ 连接器「${target.name}」`);
+  };
+
+  const handleTestMqConnector = (target: MqConnector) => {
+    const nowStr = new Date().toISOString().slice(0, 19).replace('T', ' ');
+    const ok = target.status === 'Active';
+    updateMqConnectors(
+      mqConnectors.map((c) =>
+        c.id === target.id ? { ...c, lastTestStatus: ok ? 'OK' : 'FAIL', lastTestAt: nowStr } : c
+      )
+    );
+    if (ok) {
+      message.success(`${target.name} 连通性测试通过（延迟 15 ms）`);
+    } else {
+      message.warning(`${target.name} 当前处于禁用状态，请先启用后再测试`);
+    }
+  };
 
   const allEntityOptions = useMemo(() => {
     const opts: { label: string; value: string }[] = [];
@@ -724,20 +778,23 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
                         <Tag color="success" className="m-0 text-[11px]">
                           Web API
                         </Tag>
-                        <Tooltip title="MQ 消息推送与 ETL 数据库视图本期暂时搁置，后续版本支持">
-                          <Tag className="m-0 text-[10px] text-gray-400">MQ/DB View 暂缓</Tag>
+                        <Tag color="purple" className="m-0 text-[11px]">
+                          MQ ({mqConnectors.filter((c) => c.status === 'Active').length} 集群)
+                        </Tag>
+                        <Tooltip title="ETL 数据库只读视图本期暂时搁置，后续版本支持">
+                          <Tag className="m-0 text-[10px] text-gray-400">DB View 暂缓</Tag>
                         </Tooltip>
                       </Space>
                     </Card>
                   </Col>
                 </Row>
 
-                {/* Segmented 双子视图切换与主操作栏 */}
+                {/* Segmented 三子视图切换与主操作栏 */}
                 <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 p-2.5 rounded border border-slate-100">
                   <Segmented
                     size="small"
                     value={subViewTab}
-                    onChange={(val) => setSubViewTab(val as 'services' | 'apikeys')}
+                    onChange={(val) => setSubViewTab(val as 'services' | 'apikeys' | 'mq')}
                     options={[
                       {
                         label: `订阅服务管理 (${subscriptions.length})`,
@@ -748,6 +805,11 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
                         label: `API Key 授权管理 (${apiKeys.length})`,
                         value: 'apikeys',
                         icon: <KeyOutlined />,
+                      },
+                      {
+                        label: `MQ 连接器管理 (${mqConnectors.length})`,
+                        value: 'mq',
+                        icon: <CloudServerOutlined />,
                       },
                     ]}
                   />
@@ -764,7 +826,7 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
                     >
                       新建数据订阅
                     </Button>
-                  ) : (
+                  ) : subViewTab === 'apikeys' ? (
                     <Button
                       type="primary"
                       size="small"
@@ -775,6 +837,18 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
                       }}
                     >
                       创建 API Key
+                    </Button>
+                  ) : (
+                    <Button
+                      type="primary"
+                      size="small"
+                      icon={<PlusOutlined />}
+                      onClick={() => {
+                        setEditingMqConnector(null);
+                        setMqModalOpen(true);
+                      }}
+                    >
+                      新建 MQ 连接器
                     </Button>
                   )}
                 </div>
@@ -920,12 +994,23 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
                             const activeBoundCount = boundKeys.filter(
                               (k) => k.status === 'Active'
                             ).length;
+                            const hasMq = Boolean(r.mqConfig?.enabled || r.protocols?.includes('MQ'));
+                            const mqConn = mqConnectors.find((c) => c.id === r.mqConfig?.connectorId);
                             return (
                               <div className="leading-tight">
-                                <Space size={4}>
+                                <Space size={4} wrap>
                                   <Tag color="blue" className="m-0 text-[11px]">
                                     Web API
                                   </Tag>
+                                  {hasMq && (
+                                    <Tooltip
+                                      title={`MQ 推送：${mqConn?.name || '默认集群'} · Topic: ${r.mqConfig?.topic || `mdm.sub.${r.viewCode}`}`}
+                                    >
+                                      <Tag color="purple" className="m-0 text-[11px]">
+                                        MQ
+                                      </Tag>
+                                    </Tooltip>
+                                  )}
                                   {activeBoundCount > 0 ? (
                                     <Tooltip
                                       title={`已授权凭证：${boundKeys.map((k) => k.name).join('、')}`}
@@ -1035,7 +1120,7 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
                       ]}
                     />
                   </div>
-                ) : (
+                ) : subViewTab === 'apikeys' ? (
                   /* 子视图 B：API Key 授权管理 */
                   <Table<SubscriptionApiKey>
                     size="small"
@@ -1060,14 +1145,16 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
                         ),
                       },
                       {
-                        title: 'API Key (X-API-Key)',
+                        title: 'API Key (前缀索引 + SHA-256 哈希保护)',
                         key: 'apiKey',
-                        width: 270,
+                        width: 285,
                         render: (_, r) => (
                           <Space size={6}>
-                            <code className="text-xs bg-slate-100 px-1.5 py-0.5 rounded">
-                              {maskApiKeyDisplay(r.apiKey)}
-                            </code>
+                            <Tooltip title={`仅持久化前缀 ${r.keyPrefix} 与 SHA-256 摘要，防数据库凭证泄漏`}>
+                              <code className="text-xs bg-slate-100 px-1.5 py-0.5 rounded">
+                                {maskApiKeyDisplay(r.apiKey)}
+                              </code>
+                            </Tooltip>
                             <Tooltip title="复制完整 API Key">
                               <Button
                                 size="small"
@@ -1186,6 +1273,153 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
                       },
                     ]}
                   />
+                ) : (
+                  <Table
+                    size="small"
+                    rowKey="id"
+                    dataSource={mqConnectors}
+                    scroll={{ x: 1020 }}
+                    pagination={{ pageSize: 8, size: 'small', showTotal: (t) => `共 ${t} 个 MQ 连接器` }}
+                    columns={[
+                      {
+                        title: '连接器名称 / Broker 类型',
+                        key: 'name',
+                        width: 240,
+                        render: (_, r) => (
+                          <div className="leading-tight">
+                            <div className="font-semibold text-xs text-gray-800">{r.name}</div>
+                            <Space size={4} className="mt-0.5">
+                              <Tag color={MQ_BROKER_META[r.brokerType].color} className="m-0 text-[10px]">
+                                {MQ_BROKER_META[r.brokerType].label}
+                              </Tag>
+                              {r.vhostOrNamespace && (
+                                <span className="text-[11px] font-mono text-gray-400">
+                                  {r.vhostOrNamespace}
+                                </span>
+                              )}
+                            </Space>
+                          </div>
+                        ),
+                      },
+                      {
+                        title: 'Broker 地址 (Endpoints)',
+                        dataIndex: 'endpoints',
+                        width: 260,
+                        ellipsis: true,
+                        render: (v: string) => (
+                          <span className="font-mono text-xs text-gray-700" title={v}>
+                            {v}
+                          </span>
+                        ),
+                      },
+                      {
+                        title: '认证方式',
+                        key: 'auth',
+                        width: 130,
+                        render: (_, r) => (
+                          <div className="leading-tight">
+                            <Tag className="m-0 text-[11px] font-mono">{r.authType}</Tag>
+                            {r.username && (
+                              <div className="text-[11px] text-gray-400 mt-0.5">{r.username}</div>
+                            )}
+                          </div>
+                        ),
+                      },
+                      {
+                        title: '已绑定订阅',
+                        key: 'boundSubs',
+                        width: 110,
+                        align: 'center',
+                        render: (_, r) => {
+                          const cnt = normalizedSubscriptions.filter(
+                            (s) => s.mqConfig?.enabled && s.mqConfig.connectorId === r.id
+                          ).length;
+                          return <Tag color={cnt > 0 ? 'purple' : 'default'} className="m-0">{cnt} 个订阅</Tag>;
+                        },
+                      },
+                      {
+                        title: '连通性测试',
+                        key: 'test',
+                        width: 150,
+                        render: (_, r) => (
+                          <div className="leading-tight">
+                            {r.lastTestStatus === 'OK' ? (
+                              <Tag icon={<CheckCircleOutlined />} color="success" className="m-0 text-[11px]">
+                                连通正常
+                              </Tag>
+                            ) : r.lastTestStatus === 'FAIL' ? (
+                              <Tag icon={<CloseCircleOutlined />} color="error" className="m-0 text-[11px]">
+                                连接异常
+                              </Tag>
+                            ) : (
+                              <Tag className="m-0 text-[11px]">未测试</Tag>
+                            )}
+                            {r.lastTestAt && (
+                              <div className="text-[10px] text-gray-400 mt-0.5">{r.lastTestAt}</div>
+                            )}
+                          </div>
+                        ),
+                      },
+                      {
+                        title: '状态',
+                        key: 'status',
+                        width: 86,
+                        align: 'center',
+                        render: (_, r) => (
+                          <Switch
+                            size="small"
+                            checked={r.status === 'Active'}
+                            checkedChildren="启用"
+                            unCheckedChildren="禁用"
+                            onChange={(checked) => handleToggleMqConnectorStatus(r.id, checked)}
+                          />
+                        ),
+                      },
+                      {
+                        title: '操作',
+                        key: 'ops',
+                        width: 190,
+                        fixed: 'right',
+                        render: (_, r) => (
+                          <Space size={4}>
+                            <Button
+                              size="small"
+                              type="link"
+                              className="px-1"
+                              icon={<ApiOutlined />}
+                              onClick={() => handleTestMqConnector(r)}
+                            >
+                              测试
+                            </Button>
+                            <Button
+                              size="small"
+                              type="link"
+                              className="px-1"
+                              icon={<EditOutlined />}
+                              onClick={() => {
+                                setEditingMqConnector(r);
+                                setMqModalOpen(true);
+                              }}
+                            >
+                              编辑
+                            </Button>
+                            <Popconfirm
+                              title={`确认删除 MQ 连接器「${r.name}」？`}
+                              onConfirm={() => handleDeleteMqConnector(r)}
+                            >
+                              <Button
+                                size="small"
+                                type="link"
+                                danger
+                                className="px-1"
+                                icon={<DeleteOutlined />}
+                              />
+                            </Popconfirm>
+                          </Space>
+                        ),
+                      },
+                    ]}
+                  />
                 )}
               </div>
             ),
@@ -1235,6 +1469,7 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
         collections={collections}
         existingSubscriptions={normalizedSubscriptions}
         apiKeys={apiKeys}
+        mqConnectors={mqConnectors}
         onClose={() => {
           setDesignerOpen(false);
           setEditingSub(null);
@@ -1248,6 +1483,7 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
         subscription={activePreviewSub}
         defaultTab={previewDefaultTab}
         apiKeys={apiKeys}
+        mqConnectors={mqConnectors}
         queryContext={subscriptionQueryContext}
         onClose={() => setPreviewSubId(null)}
         onQuickBindApiKey={handleQuickBindApiKey}
@@ -1258,11 +1494,25 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
         open={apiKeyModalOpen}
         editingKey={editingApiKey}
         subscriptions={normalizedSubscriptions}
+        models={resolvedModels}
+        versions={versions}
+        flags={flags}
         onClose={() => {
           setApiKeyModalOpen(false);
           setEditingApiKey(null);
         }}
         onSave={handleSaveApiKey}
+      />
+
+      {/* MQ 连接器新建/编辑与连通性测试弹窗 */}
+      <MqConnectorModal
+        open={mqModalOpen}
+        editingConnector={editingMqConnector}
+        onClose={() => {
+          setMqModalOpen(false);
+          setEditingMqConnector(null);
+        }}
+        onSave={handleSaveMqConnector}
       />
     </div>
   );

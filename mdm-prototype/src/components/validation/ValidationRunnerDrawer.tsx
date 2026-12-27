@@ -459,7 +459,7 @@ export const ValidationRunnerDrawer: React.FC<ValidationRunnerDrawerProps> = ({
       title={
         <Space size={8}>
           <SafetyCertificateOutlined className="text-blue-600" />
-          <span>全量业务规则校验工作台</span>
+          <span>数据校验</span>
           {launchRequest && (
             <Tag color="blue" className="m-0 text-xs font-normal">
               {SCOPE_LABEL_MAP[launchRequest.scope]}

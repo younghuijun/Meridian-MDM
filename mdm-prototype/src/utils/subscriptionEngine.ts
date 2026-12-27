@@ -7,6 +7,10 @@ import type {
   MemberRecord,
   ModelKey,
   ModelMeta,
+  MqBrokerType,
+  MqConnector,
+  MqDeliveryLog,
+  MqTriggerType,
   SubFilterCondition,
   SubFilterOperator,
   SubscriptionApiKey,
@@ -199,17 +203,11 @@ export function extractDomainName(val: any): string {
   return m ? m[1].trim() : str;
 }
 
+import { maskValueByRule } from './securityMask';
+
 export function maskSensitiveValue(val: any, rule?: AttributeDef['maskRule']): string {
   if (val === null || val === undefined || val === '') return '';
-  const s = String(val);
-  if (rule === 'phone') {
-    return s.length >= 7 ? `${s.slice(0, 3)}****${s.slice(-4)}` : '****';
-  }
-  if (rule === 'idcard') {
-    return s.length >= 8 ? `${s.slice(0, 4)}**********${s.slice(-4)}` : '********';
-  }
-  // 默认按金额/核心数值掩码
-  return '****.**';
+  return maskValueByRule(val, rule && rule !== 'none' ? rule : 'amount');
 }
 
 export function generateRandomApiKey(): { apiKey: string; keyPrefix: string } {
@@ -1057,3 +1055,169 @@ export function simulateWebApiRequest(
     },
   };
 }
+
+export const MQ_BROKER_META: Record<
+  MqBrokerType,
+  { label: string; color: string; topicLabel: string; routingLabel: string }
+> = {
+  KAFKA: {
+    label: 'Apache Kafka',
+    color: 'geekblue',
+    topicLabel: 'Topic 名称',
+    routingLabel: 'Partition Key 前缀（可选）',
+  },
+  RABBITMQ: {
+    label: 'RabbitMQ',
+    color: 'orange',
+    topicLabel: 'Exchange 名称',
+    routingLabel: 'Routing Key',
+  },
+  ROCKETMQ: {
+    label: 'Apache RocketMQ',
+    color: 'purple',
+    topicLabel: 'Topic 名称',
+    routingLabel: 'Message Tag',
+  },
+};
+
+export const MQ_TRIGGER_META: Record<
+  MqTriggerType,
+  { label: string; desc: string; color: string }
+> = {
+  REALTIME_CHANGE: {
+    label: '实时变更推送',
+    desc: '成员新增/修改/软删除或暂存合并通过校验后实时投递',
+    color: 'blue',
+  },
+  VERSION_COMMIT: {
+    label: '版本封版与切标推送',
+    desc: '模型版本 Commit 或 VersionFlag 切换时广播发布事件',
+    color: 'purple',
+  },
+  MANUAL_REPLAY: {
+    label: '允许手工补推',
+    desc: '支持在控制台按需触发全量或增量重推',
+    color: 'cyan',
+  },
+};
+
+export function buildMqCloudEventEnvelope(
+  sub: SubscriptionView,
+  eventType: MqDeliveryLog['eventType'],
+  records: Record<string, any>[],
+  resolvedVersionName: string,
+  eventId?: string
+): Record<string, any> {
+  const norm = normalizeSubscription(sub);
+  const id = eventId || `evt_${Date.now()}_${Math.random().toString(16).slice(2, 8)}`;
+  return {
+    specversion: '1.0',
+    id,
+    source: `/mdm/models/${norm.modelKey}/subscriptions/${norm.viewCode}`,
+    type: `com.mdm.subscription.${eventType.toLowerCase()}`,
+    time: new Date().toISOString(),
+    datacontenttype: 'application/json',
+    mdm: {
+      subscriptionCode: norm.viewCode,
+      subscriptionName: norm.name,
+      modelKey: norm.modelKey,
+      version: resolvedVersionName,
+      objectType: norm.objectType,
+      format: norm.format,
+      recordCount: records.length,
+    },
+    data: records.slice(0, 10),
+  };
+}
+
+export function simulateMqPublish(
+  sub: SubscriptionView,
+  connector: MqConnector | undefined,
+  eventType: MqDeliveryLog['eventType'],
+  ctx: SubscriptionQueryContext
+): MqDeliveryLog {
+  const norm = normalizeSubscription(sub);
+  const mqCfg = norm.mqConfig;
+  const result = executeSubscriptionQuery(norm, ctx);
+  const records =
+    eventType === 'UPDATED' || eventType === 'CREATED'
+      ? result.records.slice(0, 1)
+      : result.records;
+  const eventId = `evt_${Date.now().toString(36)}_${Math.random().toString(16).slice(2, 6)}`;
+  const resolvedVersionName = result.resolvedVersion?.name || 'VERSION_1';
+  const payloadPreview = buildMqCloudEventEnvelope(
+    norm,
+    eventType,
+    records,
+    resolvedVersionName,
+    eventId
+  );
+  const firstCode = records[0]?.Code || records[0]?.ChildCode || norm.viewCode;
+  const messageKey =
+    mqCfg?.keyStrategy === 'SUBSCRIPTION_CODE'
+      ? norm.viewCode
+      : mqCfg?.keyStrategy === 'NONE'
+      ? '-'
+      : `${norm.entityKey || norm.objectType}:${firstCode}`;
+  const sentAt = new Date().toISOString().slice(0, 19).replace('T', ' ');
+
+  if (norm.status !== 'Active') {
+    return {
+      id: `mqlog-${Date.now()}`,
+      subscriptionId: norm.id,
+      connectorName: connector?.name || '未配置连接器',
+      brokerType: connector?.brokerType || 'KAFKA',
+      topic: mqCfg?.topic || `mdm.sub.${norm.viewCode}`,
+      eventId,
+      eventType,
+      messageKey,
+      recordCount: 0,
+      status: 'DEAD',
+      retryCount: 0,
+      latencyMs: 5,
+      sentAt,
+      errorMessage: `订阅服务 [${norm.viewCode}] 已禁用，投递任务已中止`,
+      payloadPreview,
+    };
+  }
+
+  if (!connector || connector.status !== 'Active') {
+    return {
+      id: `mqlog-${Date.now()}`,
+      subscriptionId: norm.id,
+      connectorName: connector?.name || '未绑定连接器',
+      brokerType: connector?.brokerType || 'KAFKA',
+      topic: mqCfg?.topic || `mdm.sub.${norm.viewCode}`,
+      eventId,
+      eventType,
+      messageKey,
+      recordCount: 0,
+      status: 'DEAD',
+      retryCount: mqCfg?.maxRetries ?? 3,
+      latencyMs: 120,
+      sentAt,
+      errorMessage: connector
+        ? `MQ 连接器 [${connector.name}] 当前处于禁用状态，无法建立 Broker 连接`
+        : '未关联有效的 MQ 连接器，投递失败进入死信',
+      payloadPreview,
+    };
+  }
+
+  return {
+    id: `mqlog-${Date.now()}`,
+    subscriptionId: norm.id,
+    connectorName: connector.name,
+    brokerType: connector.brokerType,
+    topic: mqCfg?.topic || `mdm.sub.${norm.viewCode}`,
+    eventId,
+    eventType,
+    messageKey,
+    recordCount: records.length,
+    status: 'DELIVERED',
+    retryCount: 0,
+    latencyMs: 14 + Math.floor(Math.random() * 25),
+    sentAt,
+    payloadPreview,
+  };
+}
+
