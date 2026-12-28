@@ -1,9 +1,9 @@
+import { VERSION_STATUS_LABELS } from '../../types';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Alert,
   Badge,
   Button,
-  Card,
   Checkbox,
   Drawer,
   Empty,
@@ -20,16 +20,12 @@ import {
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import {
-  CheckCircleOutlined,
   ClockCircleOutlined,
   ExclamationCircleOutlined,
   HistoryOutlined,
-  LockOutlined,
   PlayCircleOutlined,
   RightOutlined,
-  SafetyCertificateOutlined,
   SearchOutlined,
-  ThunderboltOutlined,
   WarningOutlined,
 } from '@ant-design/icons';
 import type {
@@ -62,9 +58,9 @@ interface ValidationRunnerDrawerProps {
 }
 
 const SCOPE_LABEL_MAP = {
-  MODEL: '全模型全部实体',
-  ENTITY: '当前实体全量成员',
-  MEMBERS: '勾选成员批量重验',
+  MODEL: '全模型',
+  ENTITY: '当前实体',
+  MEMBERS: '已选成员',
 };
 
 const TRIGGER_LABEL_MAP = {
@@ -137,13 +133,11 @@ export const ValidationRunnerDrawer: React.FC<ValidationRunnerDrawerProps> = ({
         ? orderedEntities.map((e) => e.name).join(' → ')
         : targetEntity?.name || launchRequest.entityKey || '';
 
-    setProgressText(`Phase 1：准备快照与模式 D 自动清洗预检 (${chainPreview})...`);
+    setProgressText(`正在准备快照并检查清洗建议（${chainPreview}）`);
 
     setTimeout(() => {
       setProgressPct(65);
-      setProgressText(
-        `Phase 2：执行 ${includeL1 ? 'L1 固有约束 + ' : ''}L3 全量业务规则校验...`
-      );
+      setProgressText(`正在校验${includeL1 ? '内置约束和' : ''}已发布的业务规则`);
     }, 180);
 
     setTimeout(() => {
@@ -199,7 +193,7 @@ export const ValidationRunnerDrawer: React.FC<ValidationRunnerDrawerProps> = ({
       render: (_, r) => (
         <div>
           <span className="font-medium text-xs text-gray-900">{r.entityName}</span>
-          <span className="text-[11px] text-gray-400 font-mono ml-1.5">{r.entityKey}</span>
+          <span className="text-xs text-gray-400 font-mono ml-1.5">{r.entityKey}</span>
         </div>
       ),
     },
@@ -275,7 +269,7 @@ export const ValidationRunnerDrawer: React.FC<ValidationRunnerDrawerProps> = ({
               onClose();
             }}
           >
-            {r.failedCount > 0 ? '去修复失败' : '浏览器查看'} <RightOutlined className="text-[10px]" />
+            {r.failedCount > 0 ? '去修复失败' : '浏览器查看'} <RightOutlined className="text-xs" />
           </Button>
         </Space>
       ),
@@ -288,7 +282,7 @@ export const ValidationRunnerDrawer: React.FC<ValidationRunnerDrawerProps> = ({
       dataIndex: 'layer',
       width: 68,
       render: (l: 'L1' | 'L3') => (
-        <Tag color={l === 'L1' ? 'geekblue' : 'purple'} className="m-0 font-mono text-[11px]">
+        <Tag color={l === 'L1' ? 'geekblue' : 'purple'} className="m-0 font-mono text-xs">
           {l}
         </Tag>
       ),
@@ -299,7 +293,7 @@ export const ValidationRunnerDrawer: React.FC<ValidationRunnerDrawerProps> = ({
       render: (_, r) => (
         <div>
           <div className="text-xs font-medium text-gray-900">{r.ruleName}</div>
-          <div className="text-[11px] text-gray-400 font-mono">
+          <div className="text-xs text-gray-400 font-mono">
             {r.ruleId} · {r.entityName}
           </div>
         </div>
@@ -312,7 +306,7 @@ export const ValidationRunnerDrawer: React.FC<ValidationRunnerDrawerProps> = ({
       render: (dim: ValidationRuleSummary['dimension']) => {
         const meta = DIMENSION_META[dim];
         return meta ? (
-          <Tag color={meta.color} className="m-0 text-[11px]">
+          <Tag color={meta.color} className="m-0 text-xs">
             {meta.shortLabel}
           </Tag>
         ) : (
@@ -325,7 +319,7 @@ export const ValidationRunnerDrawer: React.FC<ValidationRunnerDrawerProps> = ({
       dataIndex: 'severity',
       width: 74,
       render: (s: 'BLOCK' | 'WARN') => (
-        <Tag color={s === 'BLOCK' ? 'red' : 'orange'} className="m-0 text-[11px]">
+        <Tag color={s === 'BLOCK' ? 'red' : 'orange'} className="m-0 text-xs">
           {s === 'BLOCK' ? '阻断' : '告警'}
         </Tag>
       ),
@@ -367,10 +361,10 @@ export const ValidationRunnerDrawer: React.FC<ValidationRunnerDrawerProps> = ({
       render: (_, r) => (
         <div>
           <div className="font-mono text-xs font-semibold text-gray-900">{r.code}</div>
-          <div className="text-[11px] text-gray-500 truncate max-w-[195px]">
+          <div className="text-xs text-gray-500 truncate max-w-[195px]">
             {r.name}
             {activeReport?.scope === 'MODEL' && (
-              <Tag className="ml-1.5 m-0 text-[10px] px-1 leading-4">{r.entityName}</Tag>
+              <Tag className="ml-1.5 m-0 text-xs px-1 leading-4">{r.entityName}</Tag>
             )}
           </div>
         </div>
@@ -385,11 +379,11 @@ export const ValidationRunnerDrawer: React.FC<ValidationRunnerDrawerProps> = ({
           <Tag
             color={s === '校验失败' ? 'error' : 'warning'}
             icon={s === '校验失败' ? <ExclamationCircleOutlined /> : <WarningOutlined />}
-            className="m-0 text-[11px]"
+            className="m-0 text-xs"
           >
             {s === '校验失败' ? '校验失败' : '业务告警'}
           </Tag>
-          <div className="text-[10px] text-gray-400 mt-0.5">
+          <div className="text-xs text-gray-400 mt-0.5">
             阻断 {r.blockCount} · 告警 {r.warnCount}
           </div>
         </div>
@@ -401,10 +395,10 @@ export const ValidationRunnerDrawer: React.FC<ValidationRunnerDrawerProps> = ({
       render: (_, r) => (
         <div className="flex flex-col gap-1">
           {(r.issues || []).slice(0, 3).map((iss: any, idx: number) => (
-            <div key={idx} className="text-[11px] leading-snug text-gray-700">
+            <div key={idx} className="text-xs leading-snug text-gray-700">
               <Tag
                 color={iss.severity === 'BLOCK' ? 'red' : 'orange'}
-                className="m-0 mr-1 text-[10px] px-1 leading-4"
+                className="m-0 mr-1 text-xs px-1 leading-4"
               >
                 {iss.ruleId?.startsWith('L1-') ? 'L1' : iss.severity}
               </Tag>
@@ -413,7 +407,7 @@ export const ValidationRunnerDrawer: React.FC<ValidationRunnerDrawerProps> = ({
             </div>
           ))}
           {(r.issues || []).length > 3 && (
-            <span className="text-[10px] text-gray-400">...另有 {r.issues.length - 3} 项问题</span>
+            <span className="text-xs text-gray-400">...另有 {r.issues.length - 3} 项问题</span>
           )}
         </div>
       ),
@@ -450,23 +444,19 @@ export const ValidationRunnerDrawer: React.FC<ValidationRunnerDrawerProps> = ({
   const isOpenVersion = version?.status === 'Open';
   const isCommittedVersion = version?.status === 'Committed';
 
+  const showViolations = (status: 'FAILED' | 'WARNED') => {
+    setMemberRuleFilter('ALL');
+    setMemberKeyword('');
+    setMemberStatusFilter(status);
+    setActiveTab('members');
+  };
   return (
     <Drawer
       open={open}
       onClose={onClose}
       width={860}
       destroyOnClose={false}
-      title={
-        <Space size={8}>
-          <SafetyCertificateOutlined className="text-blue-600" />
-          <span>数据校验</span>
-          {launchRequest && (
-            <Tag color="blue" className="m-0 text-xs font-normal">
-              {SCOPE_LABEL_MAP[launchRequest.scope]}
-            </Tag>
-          )}
-        </Space>
-      }
+      title={launchRequest ? `数据校验 · ${SCOPE_LABEL_MAP[launchRequest.scope]}` : '数据校验'}
       extra={
         activeReport && (
           <Space size={8}>
@@ -490,12 +480,9 @@ export const ValidationRunnerDrawer: React.FC<ValidationRunnerDrawerProps> = ({
                   }
                 }}
               >
-                前往浏览器仅看失败 ({activeReport.failedCount})
+                在浏览器查看失败成员 ({activeReport.failedCount})
               </Button>
             )}
-            <Button size="small" onClick={onClose}>
-              关闭
-            </Button>
           </Space>
         )
       }
@@ -504,58 +491,21 @@ export const ValidationRunnerDrawer: React.FC<ValidationRunnerDrawerProps> = ({
         <Empty description="未指定校验上下文" />
       ) : (
         <div className="flex flex-col gap-3">
-          {/* 1. 顶部执行配置卡片 */}
-          <Card size="small" className="bg-slate-50/70 border-slate-200">
-            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 mb-2 border-b border-slate-200/80">
-              <Space size={8} wrap>
-                <span className="text-xs text-gray-500">目标范围:</span>
-                <Tag color="geekblue" className="m-0 font-medium">
-                  {modelMeta.cnName}
-                </Tag>
-                <Tag
-                  color={
-                    version?.status === 'Open'
-                      ? 'green'
-                      : version?.status === 'Locked'
-                        ? 'orange'
-                        : 'default'
-                  }
-                  icon={version?.status !== 'Open' ? <LockOutlined /> : undefined}
-                  className="m-0 font-mono"
-                >
-                  {version?.name} ({version?.status})
-                </Tag>
-                {launchRequest.scope === 'ENTITY' && targetEntity && (
-                  <Tag color="cyan" className="m-0">
-                    实体：{targetEntity.cnName.split(' (')[0]}
-                  </Tag>
-                )}
-                {launchRequest.scope === 'MEMBERS' && targetEntity && (
-                  <Tag color="purple" className="m-0">
-                    实体：{targetEntity.cnName.split(' (')[0]} · 已勾选{' '}
-                    {launchRequest.memberMuids?.length || 0} 条
-                  </Tag>
-                )}
+          <section>
+            <div className="flex flex-wrap justify-between gap-2 mb-3">
+              <Space size={12} wrap>
+                <strong>{modelMeta.cnName}</strong>
+                {version && <span>{version.name}（{VERSION_STATUS_LABELS[version.status]}）</span>}
+                {launchRequest.scope !== 'MODEL' && targetEntity?.cnName.split(' (')[0]}
+                {launchRequest.scope === 'MEMBERS' && `已选 ${launchRequest.memberMuids?.length || 0} 条`}
               </Space>
-              <span className="text-[11px] text-gray-400">
-                入口：{TRIGGER_LABEL_MAP[launchRequest.triggerSource]}
-              </span>
+              <span className="text-xs text-gray-500">入口：{TRIGGER_LABEL_MAP[launchRequest.triggerSource]}</span>
             </div>
-
             {launchRequest.scope === 'MODEL' && (
-              <div className="mb-2.5 text-[11px] text-gray-600 flex flex-wrap items-center gap-1">
-                <span className="text-gray-500">依赖拓扑执行序：</span>
-                {orderedEntities.map((ent, idx) => (
-                  <React.Fragment key={ent.key}>
-                    <Tag className="m-0 text-[11px] bg-white">
-                      {idx + 1}. {ent.cnName.split(' (')[0]}
-                    </Tag>
-                    {idx < orderedEntities.length - 1 && (
-                      <span className="text-gray-400">→</span>
-                    )}
-                  </React.Fragment>
-                ))}
-              </div>
+              <details className="mb-3 text-xs text-gray-600">
+                <summary className="cursor-pointer">实体校验顺序 ({orderedEntities.length})</summary>
+                {orderedEntities.map((ent) => ent.cnName.split(' (')[0]).join(' → ')}
+              </details>
             )}
 
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -566,14 +516,14 @@ export const ValidationRunnerDrawer: React.FC<ValidationRunnerDrawerProps> = ({
                   onChange={(e) => setIncludeL1(e.target.checked)}
                 >
                   <span className="text-xs">
-                    包含 L1 元数据固有约束（必填 / 唯一 / 域引用存在性）
+                    校验内置约束（必填、唯一、引用存在）
                   </span>
                 </Checkbox>
                 <Tooltip
                   title={
                     !isOpenVersion
-                      ? `当前版本处于 ${version?.status} 状态，禁止改写业务字段，仅输出待清洗建议数`
-                      : 'Phase 1 先执行模式 D 自动补齐/清洗并写入 AUTO_FILL 事务日志，再基于最新快照执行校验'
+                      ? '只读版本仅显示建议，不改写成员字段。'
+                      : '先补齐并清洗字段，记录事务历史，再校验更新后的数据。'
                   }
                 >
                   <Checkbox
@@ -582,8 +532,8 @@ export const ValidationRunnerDrawer: React.FC<ValidationRunnerDrawerProps> = ({
                     onChange={(e) => setApplyAutoFill(e.target.checked)}
                   >
                     <span className="text-xs">
-                      执行模式 D 自动补齐/清洗回写
-                      {!isOpenVersion && <Text type="secondary">（只读版本已禁写）</Text>}
+                      回写自动清洗结果
+                      {!isOpenVersion && <Text type="secondary">（版本只读）</Text>}
                     </span>
                   </Checkbox>
                 </Tooltip>
@@ -595,95 +545,50 @@ export const ValidationRunnerDrawer: React.FC<ValidationRunnerDrawerProps> = ({
                 loading={isRunning}
                 onClick={handleRunValidation}
               >
-                {activeReport ? '重新运行校验' : isCommittedVersion ? '只读试跑预览 (Dry-Run)' : '开始全量校验'}
+                {isCommittedVersion ? '只读试跑' : activeReport ? '重新校验' : '开始校验'}
               </Button>
             </div>
 
             {isRunning && (
               <div className="mt-3 pt-2 border-t border-slate-200/80">
                 <Progress percent={progressPct} size="small" status="active" />
-                <div className="text-[11px] text-blue-600 mt-0.5">{progressText}</div>
+                <div className="text-xs text-blue-600 mt-0.5">{progressText}</div>
               </div>
             )}
-          </Card>
+          </section>
 
           {isCommittedVersion && (
             <Alert
               type="warning"
               showIcon
-              message="已封版归档 (Committed) 只读保护"
-              description="当前版本已永久冻结，本次执行仅生成只读质量试跑报告 (Dry-Run)，不会改写任何成员字段或历史校验状态。"
+              message="版本已封版。试跑仅生成报告，不修改成员字段和历史校验状态。"
             />
           )}
 
           {/* 2. 结果报告展示区 */}
           {activeReport ? (
             <>
-              <div className="grid grid-cols-4 gap-2.5">
-                <Card size="small" className="text-center">
-                  <div className="text-[11px] text-gray-500">扫描有效成员</div>
-                  <div className="text-xl font-bold font-mono text-gray-900 mt-0.5">
-                    {activeReport.totalMembers}
-                  </div>
-                  <div className="text-[10px] text-gray-400">
-                    耗时 {activeReport.durationMs} ms
-                  </div>
-                </Card>
-                <Card size="small" className="text-center border-emerald-200 bg-emerald-50/40">
-                  <div className="text-[11px] text-emerald-700">验证通过</div>
-                  <div className="text-xl font-bold font-mono text-emerald-600 mt-0.5">
-                    {activeReport.succeededCount}
-                  </div>
-                  <div className="text-[10px] text-emerald-600/80">
-                    通过率{' '}
-                    {activeReport.totalMembers > 0
-                      ? Math.round((activeReport.succeededCount / activeReport.totalMembers) * 100)
-                      : 100}%
-                  </div>
-                </Card>
-                <Card size="small" className="text-center border-amber-200 bg-amber-50/40">
-                  <div className="text-[11px] text-amber-700">存在业务告警</div>
-                  <div className="text-xl font-bold font-mono text-amber-600 mt-0.5">
-                    {activeReport.warnedCount}
-                  </div>
-                  <div className="text-[10px] text-amber-600/80">允许保存与封版</div>
-                </Card>
-                <Card size="small" className="text-center border-rose-200 bg-rose-50/40">
-                  <div className="text-[11px] text-rose-700">校验失败 (阻断)</div>
-                  <div className="text-xl font-bold font-mono text-rose-600 mt-0.5">
-                    {activeReport.failedCount}
-                  </div>
-                  <div className="text-[10px] text-rose-600/80">
-                    {activeReport.failedCount > 0 ? '将拦截版本封版' : '无阻断项'}
-                  </div>
-                </Card>
+              <div className="flex items-center flex-wrap gap-x-4 gap-y-1 text-sm">
+                <strong>扫描 {activeReport.totalMembers} 条</strong>
+                <span>通过 {activeReport.succeededCount}（通过率 {activeReport.totalMembers
+                  ? `${Math.round(activeReport.succeededCount / activeReport.totalMembers * 100)}%` : '—'}）</span>
+                <Button type="link" size="small" disabled={!activeReport.warnedCount} onClick={() => showViolations('WARNED')}>
+                  告警 {activeReport.warnedCount}
+                </Button>
+                <Button type="link" size="small" danger disabled={!activeReport.failedCount} onClick={() => showViolations('FAILED')}>
+                  失败 {activeReport.failedCount}
+                </Button>
+                <span className="text-xs text-gray-500">{activeReport.versionName} · {activeReport.targetEntityName || SCOPE_LABEL_MAP[activeReport.scope]}{activeReport.readOnlyDryRun && ' · 只读试跑'} · {activeReport.durationMs} ms</span>
               </div>
 
               {(activeReport.autoCleanedCount > 0 || activeReport.autoFillSuggestionCount > 0) && (
-                <Alert
-                  type={activeReport.autoCleanedCount > 0 ? 'info' : 'warning'}
-                  showIcon
-                  icon={<ThunderboltOutlined />}
-                  message={
-                    activeReport.autoCleanedCount > 0
-                      ? `模式 D 自动清洗已回写 ${activeReport.autoCleanedCount} 条成员，并同步记入 AUTO_FILL 事务历史（可追溯变更前后 Diff）`
-                      : `检测到 ${activeReport.autoFillSuggestionCount} 条成员存在模式 D 自动清洗/补齐建议（当前未开启回写或版本非 Open 状态，未修改业务字段）`
-                  }
-                />
+                <div className="text-xs text-gray-600">
+                  {activeReport.autoCleanedCount > 0
+                    ? `已回写 ${activeReport.autoCleanedCount} 条清洗结果，变更已记入事务历史。`
+                    : `有 ${activeReport.autoFillSuggestionCount} 条清洗建议，未修改成员字段。`}
+                </div>
               )}
 
-              {activeReport.failedCount === 0 && activeReport.warnedCount === 0 && (
-                <Alert
-                  type="success"
-                  showIcon
-                  icon={<CheckCircleOutlined />}
-                  message={
-                    activeReport.scope === 'MODEL'
-                      ? `全模型 ${activeReport.totalMembers} 条有效成员已全部通过校验，版本「${activeReport.versionName}」已满足提交封版 (Commit) 门禁条件！`
-                      : `本次扫描的 ${activeReport.totalMembers} 条有效成员全部符合校验规范，未发现违规项。`
-                  }
-                />
-              )}
 
               <Tabs
                 size="small"
@@ -810,7 +715,7 @@ export const ValidationRunnerDrawer: React.FC<ValidationRunnerDrawerProps> = ({
                                   <ClockCircleOutlined className="text-gray-400" />
                                   <span className="font-mono text-xs">{v}</span>
                                   {r.id === activeReport.id && (
-                                    <Tag color="blue" className="m-0 text-[10px]">
+                                    <Tag color="blue" className="m-0 text-xs">
                                       当前
                                     </Tag>
                                   )}
@@ -823,7 +728,7 @@ export const ValidationRunnerDrawer: React.FC<ValidationRunnerDrawerProps> = ({
                               render: (_, r) => (
                                 <div className="text-xs">
                                   <span className="font-mono font-medium">{r.versionName}</span>
-                                  <Tag className="ml-1.5 m-0 text-[10px]">
+                                  <Tag className="ml-1.5 m-0 text-xs">
                                     {SCOPE_LABEL_MAP[r.scope]}
                                     {r.targetEntityName ? ` · ${r.targetEntityName}` : ''}
                                   </Tag>
@@ -875,15 +780,7 @@ export const ValidationRunnerDrawer: React.FC<ValidationRunnerDrawerProps> = ({
               />
             </>
           ) : (
-            <Card size="small" className="border-dashed">
-              <div className="py-8 text-center text-gray-500 text-xs space-y-2">
-                <SafetyCertificateOutlined className="text-3xl text-blue-500" />
-                <div className="text-sm font-medium text-gray-700">
-                  确认上方配置后，点击「开始全量校验」运行规则引擎
-                </div>
-                <div className="text-gray-400">
-                  将按两阶段流水线执行：Phase 1 模式 D 自动清洗预检/回写 → Phase 2 L1 固有约束 + L3 全部已发布规则校验
-                </div>
+            <div className="text-sm text-gray-500">尚未运行校验。
                 {modelHistoryReports.length > 0 && (
                   <div className="pt-2">
                     <Button
@@ -900,7 +797,6 @@ export const ValidationRunnerDrawer: React.FC<ValidationRunnerDrawerProps> = ({
                   </div>
                 )}
               </div>
-            </Card>
           )}
         </div>
       )}

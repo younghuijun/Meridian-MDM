@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { Button, Form, Input, InputNumber, Modal, Space, Switch, message } from 'antd';
-import { CopyOutlined, KeyOutlined, ReloadOutlined } from '@ant-design/icons';
+import { Button, Form, Input, InputNumber, Modal, Switch, message } from 'antd';
+import { CopyOutlined, ReloadOutlined } from '@ant-design/icons';
 import type {
   MdmVersion,
   ModelMeta,
@@ -68,7 +68,7 @@ export const ApiKeyManagerModal: React.FC<ApiKeyManagerModalProps> = ({
   const handleRegenerate = () => {
     const fresh = generateRandomApiKey();
     setGeneratedKey(fresh);
-    message.info('已重新生成新的 API Key 密钥，保存后生效');
+    message.info('已生成新密钥，保存后生效');
   };
 
   const handleOk = async () => {
@@ -97,13 +97,9 @@ export const ApiKeyManagerModal: React.FC<ApiKeyManagerModalProps> = ({
       onOk={handleOk}
       width={960}
       destroyOnClose
-      title={
-        <Space size={6}>
-          <KeyOutlined className="text-blue-600" />
-          <span>{editingKey ? `编辑 API Key 与订阅绑定：${editingKey.name}` : '创建 API Key 访问凭证'}</span>
-        </Space>
-      }
-      okText={editingKey ? '保存授权配置' : '创建凭证'}
+      className="mdm-form-modal"
+      title={editingKey ? `编辑授权：${editingKey.name}` : '创建 API Key'}
+      okText={editingKey ? '保存' : '创建'}
     >
       <Form form={form} layout="vertical" size="small">
         <div className="grid grid-cols-12 gap-3">
@@ -127,11 +123,11 @@ export const ApiKeyManagerModal: React.FC<ApiKeyManagerModalProps> = ({
             valuePropName="checked"
             className="col-span-2 mb-2.5"
           >
-            <Switch checkedChildren="启用" unCheckedChildren="禁用" />
+            <Switch className="mdm-status-switch" checkedChildren="启用" unCheckedChildren="禁用" />
           </Form.Item>
         </div>
 
-        <Form.Item label="API Key 密钥（请求头 X-API-Key）" className="mb-2.5">
+        <Form.Item label="API Key（模拟凭证，请勿用于生产环境）" className="mb-2.5">
           <div className="flex items-center gap-2">
             <Input
               readOnly
@@ -147,14 +143,17 @@ export const ApiKeyManagerModal: React.FC<ApiKeyManagerModalProps> = ({
             >
               复制
             </Button>
-            <Button icon={<ReloadOutlined />} onClick={handleRegenerate}>
+            <Button icon={<ReloadOutlined />} onClick={() => editingKey ? Modal.confirm({
+              title: '重置密钥？', content: '保存后原密钥失效，调用方需要更新 X-API-Key。',
+              okText: '重置', cancelText: '取消', onOk: handleRegenerate,
+            }) : handleRegenerate()}>
               重置密钥
             </Button>
           </div>
         </Form.Item>
 
         <Form.Item
-          label="绑定授权可访问的数据订阅服务（仅绑定的订阅允许通过此 API Key 拉取数据）"
+          label="订阅授权（只允许访问已授权的 API）"
           className="mb-2.5"
         >
           <SubscriptionTreeTransfer

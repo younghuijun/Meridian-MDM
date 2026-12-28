@@ -1,9 +1,9 @@
+import { FormSection } from '../WorkControls';
+import { VERSION_STATUS_LABELS } from '../../types';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Alert,
-  Badge,
   Button,
-  Card,
   Checkbox,
   Drawer,
   Form,
@@ -15,28 +15,14 @@ import {
   Switch,
   Tabs,
   Tag,
-  Tooltip,
   Transfer,
   Typography,
   message,
 } from 'antd';
 import {
-  ApartmentOutlined,
-  ApiOutlined,
-  AppstoreOutlined,
-  CheckCircleFilled,
-  ClockCircleOutlined,
-  CloudServerOutlined,
   CopyOutlined,
-  DatabaseOutlined,
   DeleteOutlined,
-  FilterOutlined,
-  KeyOutlined,
-  LockOutlined,
   PlusOutlined,
-  SendOutlined,
-  SettingOutlined,
-  TableOutlined,
 } from '@ant-design/icons';
 import { SECURITY_LEVEL_META } from '../../utils/securityMask';
 import type {
@@ -391,11 +377,11 @@ export const SubscriptionDesignerDrawer: React.FC<SubscriptionDesignerDrawerProp
       const f = modelFlags.find((fl) => fl.flagName === selVersionFlag);
       const v = f ? modelVersions.find((ver) => ver.id === f.versionId) : modelVersions[0];
       return v
-        ? `当前指向版本：${v.name} [${v.status}]（版本封版切换标记时下游零改造无感切版）`
+        ? `当前指向版本：${v.name} [${VERSION_STATUS_LABELS[v.status]}]（随标记更新）`
         : '未找到对应版本标记指向';
     }
     const v = modelVersions.find((ver) => ver.id === selVersionId);
-    return v ? `固定锁定版本：${v.name} [${v.status}]` : '';
+    return v ? `固定版本：${v.name} [${VERSION_STATUS_LABELS[v.status]}]` : '';
   }, [versionBindMode, modelFlags, selVersionFlag, modelVersions, selVersionId]);
 
   // 当前可选的输出列预览（用于 Step 5 与过滤字段下拉）
@@ -587,15 +573,7 @@ export const SubscriptionDesignerDrawer: React.FC<SubscriptionDesignerDrawerProp
       onClose={onClose}
       width={780}
       destroyOnClose
-      title={
-        <Space size={8}>
-          <ApiOutlined className="text-blue-600" />
-          <span>{isEdit ? `修改数据订阅：${editingSub?.name}` : '创建主数据订阅服务'}</span>
-          <Tag color="blue" className="m-0 text-xs font-normal">
-            五步级联配置
-          </Tag>
-        </Space>
-      }
+      title={isEdit ? `编辑订阅：${editingSub?.name}` : '创建订阅'}
       extra={
         <Space>
           <Button onClick={onClose}>取消</Button>
@@ -612,573 +590,425 @@ export const SubscriptionDesignerDrawer: React.FC<SubscriptionDesignerDrawerProp
         items={[
           {
             key: 'definition',
-            label: (
-              <Space size={6}>
-                <SettingOutlined />
-                <span>订阅服务定义</span>
-              </Space>
-            ),
+            label: '订阅配置',
             children: (
               <div className="flex flex-col gap-3 pb-4">
-        {/* 基础标识区 */}
-        <Card size="small" title="基础服务信息" className="shadow-none">
-          <Form layout="vertical" size="small">
-            <div className="grid grid-cols-12 gap-3">
-              <Form.Item label="订阅服务名称" required className="col-span-5 mb-2">
-                <Input
-                  placeholder="如 数仓产品维度 SCD2 拉链订阅"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                />
-              </Form.Item>
-              <Form.Item
-                label="订阅唯一标识 (Web API Endpoint)"
-                required
-                validateStatus={duplicateCodeError ? 'error' : undefined}
-                help={
-                  duplicateCodeError || (
-                    <span className="text-[11px] text-gray-400 font-mono">
-                      GET /api/v1/open/subscriptions/{viewCode || '<view_code>'}
-                    </span>
-                  )
-                }
-                className="col-span-5 mb-2"
-              >
-                <Input
-                  className="font-mono"
-                  placeholder="如 sub_product_scd2"
-                  value={viewCode}
-                  onChange={(e) => {
-                    setCodeCustomized(true);
-                    setViewCode(e.target.value.toLowerCase());
-                  }}
-                />
-              </Form.Item>
-              <Form.Item label="服务状态" className="col-span-2 mb-2">
-                <Switch
-                  checked={enabled}
-                  onChange={setEnabled}
-                  checkedChildren="启用"
-                  unCheckedChildren="禁用"
-                />
-              </Form.Item>
-            </div>
-            <Form.Item label="服务说明（可选）" className="mb-0">
-              <Input
-                placeholder="简要描述下游消费系统、业务用途或同步周期要求"
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-              />
-            </Form.Item>
-          </Form>
-        </Card>
-
-        {/* Step 1 & Step 2 */}
-        <Card
-          size="small"
-          className="shadow-none"
-          title={
-            <Space size={6}>
-              <Badge count={1} style={{ backgroundColor: '#1677ff' }} />
-              <span>选择主数据模型</span>
-              <span className="text-gray-300 mx-1">➔</span>
-              <Badge count={2} style={{ backgroundColor: '#1677ff' }} />
-              <span>选择模型版本</span>
-            </Space>
-          }
-        >
-          <div className="grid grid-cols-12 gap-3 items-start">
-            <div className="col-span-5">
-              <div className="text-xs text-gray-500 mb-1">1. 主数据模型</div>
-              <Select
-                size="small"
-                className="w-full"
-                value={selModelKey}
-                onChange={handleModelChange}
-                options={Object.values(models).map((m) => ({
-                  label: `${m.cnName}`,
-                  value: m.key,
-                }))}
-              />
-            </div>
-            <div className="col-span-7">
-              <div className="flex items-center justify-between mb-1">
-                <span className="text-xs text-gray-500">2. 模型版本基准</span>
-                <Radio.Group
-                  size="small"
-                  value={versionBindMode}
-                  onChange={(e) => setVersionBindMode(e.target.value)}
-                >
-                  <Radio value="FLAG" disabled={modelFlags.length === 0}>
-                    按版本标记 (推荐)
-                  </Radio>
-                  <Radio value="VERSION">指定固定版本</Radio>
-                </Radio.Group>
-              </div>
-              {versionBindMode === 'FLAG' ? (
-                <Select
-                  size="small"
-                  className="w-full"
-                  value={selVersionFlag}
-                  onChange={setSelVersionFlag}
-                  options={modelFlags.map((f) => ({
-                    label: `${f.flagName} — ${f.description}`,
-                    value: f.flagName,
-                  }))}
-                />
-              ) : (
-                <Select
-                  size="small"
-                  className="w-full"
-                  value={selVersionId}
-                  onChange={setSelVersionId}
-                  options={modelVersions.map((v) => ({
-                    label: `${v.name} [${v.status}] — ${v.description}`,
-                    value: v.id,
-                  }))}
-                />
-              )}
-              <div className="text-[11px] text-blue-600 mt-1">{resolvedVersionTip}</div>
-            </div>
-          </div>
-        </Card>
-
-        {/* Step 3 & Step 4 */}
-        <Card
-          size="small"
-          className="shadow-none"
-          title={
-            <Space size={6}>
-              <Badge count={3} style={{ backgroundColor: '#1677ff' }} />
-              <span>选择数据对象</span>
-              <span className="text-gray-300 mx-1">➔</span>
-              <Badge count={4} style={{ backgroundColor: '#1677ff' }} />
-              <span>选择数据源</span>
-            </Space>
-          }
-        >
-          <div className="mb-3">
-            <div className="text-xs text-gray-500 mb-1.5">3. 数据对象类型（3 种）</div>
-            <div className="grid grid-cols-3 gap-2.5">
-              {(['ENTITY', 'HIERARCHY', 'COLLECTION'] as SubscriptionObjectType[]).map((type) => {
-                const meta = SUBSCRIPTION_OBJECT_META[type];
-                const active = objectType === type;
-                const disabled = type === 'HIERARCHY' && modelHierarchies.length === 0;
-                const icon =
-                  type === 'ENTITY' ? (
-                    <TableOutlined />
-                  ) : type === 'HIERARCHY' ? (
-                    <ApartmentOutlined />
-                  ) : (
-                    <AppstoreOutlined />
-                  );
-                return (
-                  <div
-                    key={type}
-                    onClick={() => !disabled && handleObjectTypeChange(type)}
-                    className={`rounded border p-2.5 transition-all ${
-                      disabled
-                        ? 'bg-gray-50 border-gray-200 opacity-50 cursor-not-allowed'
-                        : active
-                        ? 'border-blue-500 bg-blue-50/60 cursor-pointer ring-1 ring-blue-400'
-                        : 'border-gray-200 hover:border-blue-300 cursor-pointer'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between mb-1">
-                      <Space size={6} className="font-medium text-xs">
-                        {icon}
-                        <span>{meta.label}</span>
-                      </Space>
-                      {active && <CheckCircleFilled className="text-blue-600 text-xs" />}
-                    </div>
-                    <div className="text-[11px] text-gray-500 leading-snug">{meta.description}</div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-
-          <div>
-            <div className="text-xs text-gray-500 mb-1">4. 选择具体数据源</div>
-            {objectType === 'ENTITY' && (
-              <Select
-                size="small"
-                className="w-full"
-                showSearch
-                optionFilterProp="label"
-                value={selEntityKey}
-                onChange={handleEntityChange}
-                options={(currentModel?.entities || []).map((e) => ({
-                  label: `${e.cnName} [${e.entityType === 'Main' ? '主实体' : e.entityType === 'Extend' ? '扩展' : '字典'} · ${e.tableName}]`,
-                  value: e.key,
-                }))}
-              />
-            )}
-
-            {objectType === 'HIERARCHY' && (
-              <Select
-                size="small"
-                className="w-full"
-                value={selHierarchyId}
-                onChange={setSelHierarchyId}
-                placeholder="选择模型下的派生层级"
-                options={modelHierarchies.map((h) => {
-                  const chain = [...h.levels]
-                    .sort((a, b) => a.level - b.level)
-                    .map((l) => l.displayName || l.entityKey)
-                    .join(' ➔ ');
-                  return {
-                    label: `${h.name} (${h.code}) — [${chain}]`,
-                    value: h.id,
-                  };
-                })}
-              />
-            )}
-
-            {objectType === 'COLLECTION' && (
-              <div className="grid grid-cols-12 gap-2.5">
-                <div className={selFormat === 'COLLECTION_MEMBERS' ? 'col-span-6' : 'col-span-12'}>
-                  <Select
-                    size="small"
-                    className="w-full"
-                    value={selEntityKey}
-                    onChange={handleEntityChange}
-                    options={(currentModel?.entities || []).map((e) => {
-                      const cnt = modelCollections.filter((c) => c.entityKey === e.key).length;
-                      return {
-                        label: `${e.cnName}（已定义 ${cnt} 个集合）`,
-                        value: e.key,
-                      };
-                    })}
-                  />
-                </div>
-                {selFormat === 'COLLECTION_MEMBERS' && (
-                  <div className="col-span-6">
-                    <Select
-                      size="small"
-                      className="w-full"
-                      value={selCollectionCode}
-                      onChange={setSelCollectionCode}
-                      options={[
-                        {
-                          label: `该实体下全部集合 (${entityCollections.length} 个)`,
-                          value: 'ALL',
-                        },
-                        ...entityCollections.map((c) => ({
-                          label: `指定集合：${c.name} (Code: ${c.code} · ${c.members.length} 项)`,
-                          value: c.code,
-                        })),
-                      ]}
-                    />
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-        </Card>
-
-        {/* Step 5: 选择数据源格式 */}
-        <Card
-          size="small"
-          className="shadow-none"
-          title={
-            <Space size={6}>
-              <Badge count={5} style={{ backgroundColor: '#1677ff' }} />
-              <span>选择数据源格式</span>
-              <Tag color={SUBSCRIPTION_OBJECT_META[objectType].badgeColor} className="m-0 text-xs">
-                {SUBSCRIPTION_OBJECT_META[objectType].label}
-              </Tag>
-            </Space>
-          }
-        >
-          <div
-            className={`grid gap-2.5 ${
-              FORMATS_BY_OBJECT[objectType].length === 3 ? 'grid-cols-3' : 'grid-cols-2'
-            }`}
-          >
-            {FORMATS_BY_OBJECT[objectType].map((fmt) => {
-              const meta = SUBSCRIPTION_FORMAT_META[fmt];
-              const active = selFormat === fmt;
-              return (
-                <div
-                  key={fmt}
-                  onClick={() => setSelFormat(fmt)}
-                  className={`rounded border p-2.5 cursor-pointer transition-all flex flex-col ${
-                    active
-                      ? 'border-blue-500 bg-blue-50/60 ring-1 ring-blue-400'
-                      : 'border-gray-200 hover:border-blue-300'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-1 mb-1">
-                    <span className="font-semibold text-xs truncate">{meta.cnName}</span>
-                    {active && <CheckCircleFilled className="text-blue-600 text-xs shrink-0" />}
-                  </div>
-                  <div className="flex items-center flex-wrap gap-1 mb-1.5">
-                    <Tag color={meta.tagColor} className="m-0 text-[10px] font-mono leading-4 px-1">
-                      {meta.enName}
-                    </Tag>
-                    {fmt === 'LEAF_SCD2' && (
-                      <Tag color="volcano" className="m-0 text-[10px] leading-4 px-1">
-                        数仓推荐
-                      </Tag>
-                    )}
-                  </div>
-                  <div className="text-[11px] text-gray-500 leading-snug">{meta.summary}</div>
-                </div>
-              );
-            })}
-          </div>
-
-          {/* 实时输出列结构预览条 */}
-          <div className="mt-2.5 bg-slate-50 border border-slate-200 rounded p-2">
-            <div className="text-[11px] text-gray-500 mb-1">
-              当前格式输出列结构预览（共 {previewColumnsForFormat.length} 列）：
-            </div>
-            <div className="flex flex-wrap gap-1">
-              {previewColumnsForFormat.map((col) => {
-                const isScdOrHist = [
-                  'ScdVersion',
-                  'ValidFrom',
-                  'ValidTo',
-                  'IsCurrent',
-                  'ChangeAction',
-                  'ChangedAt',
-                  'Operator',
-                  'RevisionId',
-                  'ChangeSummary',
-                ].includes(col);
-                const isMasked = objectType === 'ENTITY' && maskedFields.includes(col);
-                return (
-                  <Tag
-                    key={col}
-                    color={isScdOrHist ? 'volcano' : isMasked ? 'magenta' : 'default'}
-                    className="m-0 font-mono text-[11px]"
-                  >
-                    {col}
-                    {isMasked ? ' (脱敏)' : ''}
-                  </Tag>
-                );
-              })}
-            </div>
-          </div>
-        </Card>
-
-        {/* 字段裁剪、敏感脱敏与行级过滤 */}
-        <Card
-          size="small"
-          className="shadow-none"
-          title={
-            <Space size={6}>
-              <FilterOutlined className="text-blue-600" />
-              <span>
-                {objectType === 'ENTITY' ? '输出字段裁剪、脱敏与行级过滤' : '行级过滤条件（可选）'}
-              </span>
-            </Space>
-          }
-        >
-          {objectType === 'ENTITY' && currentEntity && (
-            <div className="mb-3 pb-3 border-b border-gray-100">
-              <div className="flex items-center justify-between mb-1.5">
-                <Space size={8}>
-                  <span className="text-xs font-medium">
-                    输出业务字段（已选 {selectedFields.length} / {currentEntity.attributes.length}）
-                  </span>
-                  <Button
-                    type="link"
-                    size="small"
-                    className="p-0 h-auto text-xs"
-                    onClick={() => setSelectedFields(currentEntity.attributes.map((a) => a.name))}
-                  >
-                    全选
-                  </Button>
-                  <Button
-                    type="link"
-                    size="small"
-                    className="p-0 h-auto text-xs"
-                    onClick={() => setSelectedFields(['Code', 'Name'])}
-                  >
-                    仅保留 Code & Name
-                  </Button>
-                </Space>
-                <Input
-                  size="small"
-                  allowClear
-                  placeholder="搜索字段名..."
-                  style={{ width: 170 }}
-                  value={fieldSearch}
-                  onChange={(e) => setFieldSearch(e.target.value)}
-                />
-              </div>
-              <div className="max-h-36 overflow-y-auto border border-gray-200 rounded p-2 bg-gray-50/40">
-                <Checkbox.Group
-                  value={selectedFields}
-                  onChange={(vals) => {
-                    const arr = vals as string[];
-                    // Code 必选作为主键标识
-                    setSelectedFields(arr.includes('Code') ? arr : ['Code', ...arr]);
-                  }}
-                  className="grid grid-cols-3 gap-y-1.5 w-full"
-                >
-                  {filteredEntityAttributes.map((attr) => (
-                    <Checkbox
-                      key={attr.name}
-                      value={attr.name}
-                      disabled={attr.name === 'Code'}
-                      className="text-xs m-0 truncate"
-                    >
-                      <span title={`${attr.label} (${attr.name})`} className="inline-flex items-center gap-1">
-                        <span>{attr.label}</span>
-                        <Text type="secondary" className="text-[11px] font-mono">
-                          ({attr.name})
-                        </Text>
-                        {attr.securityLevel && attr.securityLevel !== 'PUBLIC' && (
-                          <Tag
-                            color={SECURITY_LEVEL_META[attr.securityLevel].color}
-                            className="m-0 text-[10px] px-1 leading-tight"
-                          >
-                            {SECURITY_LEVEL_META[attr.securityLevel].shortLabel}
-                          </Tag>
-                        )}
-                      </span>
-                    </Checkbox>
-                  ))}
-                </Checkbox.Group>
-              </div>
-
-              <div className="mt-2.5">
-                <div className="text-xs text-gray-500 mb-1">
-                  敏感字段脱敏掩码（自动继承属性建模敏感分级与 8 类掩码规则，高敏密文列将先解密再按契约掩码输出）
-                </div>
-                <Select
-                  size="small"
-                  mode="multiple"
-                  allowClear
-                  className="w-full"
-                  placeholder="选择需要脱敏输出的字段（如 StandardCost、SupplierBankAccount）"
-                  value={maskedFields}
-                  onChange={setMaskedFields}
-                  options={currentEntity.attributes
-                    .filter((a) => selectedFields.includes(a.name) && a.name !== 'Code')
-                    .map((a) => {
-                      const lvl = a.securityLevel || 'PUBLIC';
-                      return {
-                        label: `${a.label} (${a.name}) [${SECURITY_LEVEL_META[lvl].shortLabel}${a.maskRule && a.maskRule !== 'none' ? ` · ${a.maskRule}` : ''}]`,
-                        value: a.name,
-                      };
-                    })}
-                />
-              </div>
-            </div>
-          )}
-
-          {/* 结构化行级过滤 */}
-          <div>
-            <div className="flex items-center justify-between mb-1.5">
-              <Space size={8}>
-                <span className="text-xs text-gray-600">行级数据过滤条件</span>
-                {filterConditions.length > 1 && (
-                  <Radio.Group
-                    size="small"
-                    value={filterLogic}
-                    onChange={(e) => setFilterLogic(e.target.value)}
-                  >
-                    <Radio.Button value="AND">满足全部 (AND)</Radio.Button>
-                    <Radio.Button value="OR">满足任一 (OR)</Radio.Button>
-                  </Radio.Group>
-                )}
-              </Space>
-              <Button size="small" type="dashed" icon={<PlusOutlined />} onClick={handleAddCondition}>
-                添加过滤条件
-              </Button>
-            </div>
-            {filterConditions.length === 0 ? (
-              <div className="text-xs text-gray-400 py-1">
-                未配置额外过滤条件，默认输出所选版本与格式下的全部有效记录。
-              </div>
-            ) : (
-              <div className="flex flex-col gap-1.5">
-                {filterConditions.map((cond) => {
-                  const noVal = cond.operator === 'isEmpty' || cond.operator === 'isNotEmpty';
-                  return (
-                    <div key={cond.id} className="flex items-center gap-2">
-                      <Select
-                        size="small"
-                        style={{ width: 220 }}
-                        value={cond.field}
-                        onChange={(v) => handleUpdateCondition(cond.id, { field: v })}
-                        options={filterFieldOptions}
-                      />
-                      <Select
-                        size="small"
-                        style={{ width: 140 }}
-                        value={cond.operator}
-                        onChange={(v) => handleUpdateCondition(cond.id, { operator: v })}
-                        options={(Object.keys(SUB_FILTER_OP_LABELS) as SubFilterOperator[]).map(
-                          (op) => ({
-                            label: SUB_FILTER_OP_LABELS[op],
-                            value: op,
-                          })
-                        )}
-                      />
-                      {!noVal && (
+                {/* 基础标识区 */}
+                <FormSection title="基本信息">
+                  <Form layout="vertical" size="small">
+                    <div className="grid grid-cols-12 gap-3">
+                      <Form.Item label="订阅服务名称" required className="col-span-5 mb-2">
                         <Input
+                          placeholder="如 数仓产品维度 SCD2 拉链订阅"
+                          value={name}
+                          onChange={(e) => setName(e.target.value)}
+                        />
+                      </Form.Item>
+                      <Form.Item
+                        label="订阅标识"
+                        required
+                        validateStatus={duplicateCodeError ? 'error' : undefined}
+                        help={
+                          duplicateCodeError || (
+                            <span className="text-xs text-gray-400 font-mono">
+                              GET /api/v1/open/subscriptions/{viewCode || '<view_code>'}
+                            </span>
+                          )
+                        }
+                        className="col-span-5 mb-2"
+                      >
+                        <Input
+                          className="font-mono"
+                          placeholder="如 sub_product_scd2"
+                          value={viewCode}
+                          onChange={(e) => {
+                            setCodeCustomized(true);
+                            setViewCode(e.target.value.toLowerCase());
+                          }}
+                        />
+                      </Form.Item>
+                      <Form.Item label="服务状态" className="col-span-2 mb-2">
+                        <Switch className="mdm-status-switch"
+                          checked={enabled}
+                          onChange={setEnabled}
+                          checkedChildren="启用"
+                          unCheckedChildren="禁用"
+                        />
+                      </Form.Item>
+                    </div>
+                    <Form.Item label="服务说明（可选）" className="mb-0">
+                      <Input
+                        placeholder="简要描述下游消费系统、业务用途或同步周期要求"
+                        value={description}
+                        onChange={(e) => setDescription(e.target.value)}
+                      />
+                    </Form.Item>
+                  </Form>
+                </FormSection>
+
+                {/* Step 1 & Step 2 */}
+                <FormSection title="模型与版本">
+                  <div className="grid grid-cols-12 gap-3 items-start">
+                    <div className="col-span-5">
+                      <div className="text-xs text-gray-500 mb-1">主数据模型</div>
+                      <Select
+                        size="small"
+                        className="w-full"
+                        value={selModelKey}
+                        onChange={handleModelChange}
+                        options={Object.values(models).map((m) => ({
+                          label: `${m.cnName}`,
+                          value: m.key,
+                        }))}
+                      />
+                    </div>
+                    <div className="col-span-7">
+                      <div className="flex items-center justify-between mb-1">
+                        <span className="text-xs text-gray-500">版本基准</span>
+                        <Radio.Group
                           size="small"
-                          className="flex-1"
-                          placeholder="输入比较值，如 验证成功 或 CN"
-                          value={cond.value}
-                          onChange={(e) => handleUpdateCondition(cond.id, { value: e.target.value })}
+                          value={versionBindMode}
+                          onChange={(e) => setVersionBindMode(e.target.value)}
+                        >
+                          <Radio value="FLAG" disabled={modelFlags.length === 0}>
+                            按版本标记
+                          </Radio>
+                          <Radio value="VERSION">固定版本</Radio>
+                        </Radio.Group>
+                      </div>
+                      {versionBindMode === 'FLAG' ? (
+                        <Select
+                          size="small"
+                          className="w-full"
+                          value={selVersionFlag}
+                          onChange={setSelVersionFlag}
+                          options={modelFlags.map((f) => ({
+                            label: `${f.flagName} — ${f.description}`,
+                            value: f.flagName,
+                          }))}
+                        />
+                      ) : (
+                        <Select
+                          size="small"
+                          className="w-full"
+                          value={selVersionId}
+                          onChange={setSelVersionId}
+                          options={modelVersions.map((v) => ({
+                            label: `${v.name} [${VERSION_STATUS_LABELS[v.status]}] — ${v.description}`,
+                            value: v.id,
+                          }))}
                         />
                       )}
-                      <Button
-                        size="small"
-                        type="text"
-                        danger
-                        icon={<DeleteOutlined />}
-                        onClick={() => handleRemoveCondition(cond.id)}
-                      />
+                      <div className="text-xs text-gray-500 mt-1">{resolvedVersionTip}</div>
                     </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        </Card>
+                  </div>
+                </FormSection>
+
+                {/* Step 3 & Step 4 */}
+                <FormSection title="对象与数据源">
+                  <div className="mb-3">
+                    <Radio.Group value={objectType} onChange={(e) => handleObjectTypeChange(e.target.value)}>
+                      {(['ENTITY', 'HIERARCHY', 'COLLECTION'] as SubscriptionObjectType[]).map((type) => (
+                        <Radio key={type} value={type} disabled={type === 'HIERARCHY' && !modelHierarchies.length}>
+                          <span title={SUBSCRIPTION_OBJECT_META[type].description}>{SUBSCRIPTION_OBJECT_META[type].label}</span>
+                        </Radio>
+                      ))}
+                    </Radio.Group>
+                  </div>
+
+                  <div>
+                    <div className="text-xs text-gray-500 mb-1">数据源</div>
+                    {objectType === 'ENTITY' && (
+                      <Select
+                        size="small"
+                        className="w-full"
+                        showSearch
+                        optionFilterProp="label"
+                        value={selEntityKey}
+                        onChange={handleEntityChange}
+                        options={(currentModel?.entities || []).map((e) => ({
+                          label: `${e.cnName} [${e.entityType === 'Main' ? '主实体' : e.entityType === 'Extend' ? '扩展' : '字典'} · ${e.tableName}]`,
+                          value: e.key,
+                        }))}
+                      />
+                    )}
+
+                    {objectType === 'HIERARCHY' && (
+                      <Select
+                        size="small"
+                        className="w-full"
+                        value={selHierarchyId}
+                        onChange={setSelHierarchyId}
+                        placeholder="选择模型下的派生层级"
+                        options={modelHierarchies.map((h) => {
+                          const chain = [...h.levels]
+                            .sort((a, b) => a.level - b.level)
+                            .map((l) => l.displayName || l.entityKey)
+                            .join(' → ');
+                          return {
+                            label: `${h.name} (${h.code}) — [${chain}]`,
+                            value: h.id,
+                          };
+                        })}
+                      />
+                    )}
+
+                    {objectType === 'COLLECTION' && (
+                      <div className="grid grid-cols-12 gap-2.5">
+                        <div className={selFormat === 'COLLECTION_MEMBERS' ? 'col-span-6' : 'col-span-12'}>
+                          <Select
+                            size="small"
+                            className="w-full"
+                            value={selEntityKey}
+                            onChange={handleEntityChange}
+                            options={(currentModel?.entities || []).map((e) => {
+                              const cnt = modelCollections.filter((c) => c.entityKey === e.key).length;
+                              return {
+                                label: `${e.cnName}（已定义 ${cnt} 个集合）`,
+                                value: e.key,
+                              };
+                            })}
+                          />
+                        </div>
+                        {selFormat === 'COLLECTION_MEMBERS' && (
+                          <div className="col-span-6">
+                            <Select
+                              size="small"
+                              className="w-full"
+                              value={selCollectionCode}
+                              onChange={setSelCollectionCode}
+                              options={[
+                                {
+                                  label: `该实体下全部集合 (${entityCollections.length} 个)`,
+                                  value: 'ALL',
+                                },
+                                ...entityCollections.map((c) => ({
+                                  label: `指定集合：${c.name} (Code: ${c.code} · ${c.members.length} 项)`,
+                                  value: c.code,
+                                })),
+                              ]}
+                            />
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </FormSection>
+
+                {/* Step 5: 选择数据源格式 */}
+                <FormSection title="输出格式">
+                  <Radio.Group value={selFormat} onChange={(e) => setSelFormat(e.target.value)}>
+                    {FORMATS_BY_OBJECT[objectType].map((fmt) => (
+                      <Radio key={fmt} value={fmt}>{SUBSCRIPTION_FORMAT_META[fmt].cnName}</Radio>
+                    ))}
+                  </Radio.Group>
+                  <div className="my-2 text-xs text-gray-600">{SUBSCRIPTION_FORMAT_META[selFormat].summary}</div>
+                  <details className="text-xs">
+                    <summary className="cursor-pointer">预览输出列 ({previewColumnsForFormat.length})</summary>
+                    <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1">
+                      {previewColumnsForFormat.map((col) => {
+                        const isScdOrHist = [
+                          'ScdVersion',
+                          'ValidFrom',
+                          'ValidTo',
+                          'IsCurrent',
+                          'ChangeAction',
+                          'ChangedAt',
+                          'Operator',
+                          'RevisionId',
+                          'ChangeSummary',
+                        ].includes(col);
+                        const isMasked = objectType === 'ENTITY' && maskedFields.includes(col);
+                        return (
+                          <code key={col}>
+                            {col}{isScdOrHist && '（历史）'}{isMasked && '（脱敏）'}
+                          </code>
+                        );
+                      })}
+                    </div>
+                  </details>
+                  </FormSection>
+
+                {/* 字段裁剪、敏感脱敏与行级过滤 */}
+                <FormSection title={objectType === 'ENTITY' ? '字段、脱敏与过滤' : '行级过滤'}>
+                  {objectType === 'ENTITY' && currentEntity && (
+                    <div className="mb-3 pb-3 border-b border-gray-100">
+                      <div className="flex items-center justify-between mb-1.5">
+                        <Space size={8}>
+                          <span className="text-xs font-medium">
+                            输出业务字段（已选 {selectedFields.length} / {currentEntity.attributes.length}）
+                          </span>
+                          <Button
+                            type="link"
+                            size="small"
+                            className="p-0 h-auto text-xs"
+                            onClick={() => setSelectedFields(currentEntity.attributes.map((a) => a.name))}
+                          >
+                            全选
+                          </Button>
+                          <Button
+                            type="link"
+                            size="small"
+                            className="p-0 h-auto text-xs"
+                            onClick={() => setSelectedFields(['Code', 'Name'])}
+                          >
+                            仅编码和名称
+                          </Button>
+                        </Space>
+                        <Input
+                          size="small"
+                          allowClear
+                          placeholder="搜索字段名..."
+                          style={{ width: 170 }}
+                          value={fieldSearch}
+                          onChange={(e) => setFieldSearch(e.target.value)}
+                        />
+                      </div>
+                      <div className="max-h-36 overflow-y-auto border border-gray-200 rounded p-2 bg-gray-50/40">
+                        <Checkbox.Group
+                          value={selectedFields}
+                          onChange={(vals) => {
+                            const arr = vals as string[];
+                            // Code 必选作为主键标识
+                            setSelectedFields(arr.includes('Code') ? arr : ['Code', ...arr]);
+                          }}
+                          className="grid grid-cols-3 gap-y-1.5 w-full"
+                        >
+                          {filteredEntityAttributes.map((attr) => (
+                            <Checkbox
+                              key={attr.name}
+                              value={attr.name}
+                              disabled={attr.name === 'Code'}
+                              className="text-xs m-0 truncate"
+                            >
+                              <span title={`${attr.label} (${attr.name})`} className="inline-flex items-center gap-1">
+                                <span>{attr.label}</span>
+                                <Text type="secondary" className="text-xs font-mono">
+                                  ({attr.name})
+                                </Text>
+                                {attr.securityLevel && attr.securityLevel !== 'PUBLIC' && (
+                                  <Tag
+                                    color={SECURITY_LEVEL_META[attr.securityLevel].color}
+                                    className="m-0 text-xs px-1 leading-tight"
+                                  >
+                                    {SECURITY_LEVEL_META[attr.securityLevel].shortLabel}
+                                  </Tag>
+                                )}
+                              </span>
+                            </Checkbox>
+                          ))}
+                        </Checkbox.Group>
+                      </div>
+
+                      <div className="mt-2.5">
+                        <div className="text-xs text-gray-500 mb-1">
+                          脱敏输出字段（继承属性的敏感分级和掩码规则）
+                        </div>
+                        <Select
+                          size="small"
+                          mode="multiple"
+                          allowClear
+                          className="w-full"
+                          placeholder="选择需要脱敏输出的字段（如 StandardCost、SupplierBankAccount）"
+                          value={maskedFields}
+                          onChange={setMaskedFields}
+                          options={currentEntity.attributes
+                            .filter((a) => selectedFields.includes(a.name) && a.name !== 'Code')
+                            .map((a) => {
+                              const lvl = a.securityLevel || 'PUBLIC';
+                              return {
+                                label: `${a.label} (${a.name}) [${SECURITY_LEVEL_META[lvl].shortLabel}${a.maskRule && a.maskRule !== 'none' ? ` · ${a.maskRule}` : ''}]`,
+                                value: a.name,
+                              };
+                            })}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {/* 结构化行级过滤 */}
+                  <div>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <Space size={8}>
+                        <span className="text-xs text-gray-600">行级数据过滤条件</span>
+                        {filterConditions.length > 1 && (
+                          <Radio.Group
+                            size="small"
+                            value={filterLogic}
+                            onChange={(e) => setFilterLogic(e.target.value)}
+                          >
+                            <Radio.Button value="AND">满足全部 (AND)</Radio.Button>
+                            <Radio.Button value="OR">满足任一 (OR)</Radio.Button>
+                          </Radio.Group>
+                        )}
+                      </Space>
+                      <Button size="small" type="dashed" icon={<PlusOutlined />} onClick={handleAddCondition}>
+                        添加过滤条件
+                      </Button>
+                    </div>
+                    {filterConditions.length === 0 ? (
+                      <div className="text-xs text-gray-400 py-1">
+                        未配置额外过滤条件，默认输出所选版本与格式下的全部有效记录。
+                      </div>
+                    ) : (
+                      <div className="flex flex-col gap-1.5">
+                        {filterConditions.map((cond) => {
+                          const noVal = cond.operator === 'isEmpty' || cond.operator === 'isNotEmpty';
+                          return (
+                            <div key={cond.id} className="flex items-center gap-2">
+                              <Select
+                                size="small"
+                                style={{ width: 220 }}
+                                value={cond.field}
+                                onChange={(v) => handleUpdateCondition(cond.id, { field: v })}
+                                options={filterFieldOptions}
+                              />
+                              <Select
+                                size="small"
+                                style={{ width: 140 }}
+                                value={cond.operator}
+                                onChange={(v) => handleUpdateCondition(cond.id, { operator: v })}
+                                options={(Object.keys(SUB_FILTER_OP_LABELS) as SubFilterOperator[]).map(
+                                  (op) => ({
+                                    label: SUB_FILTER_OP_LABELS[op],
+                                    value: op,
+                                  })
+                                )}
+                              />
+                              {!noVal && (
+                                <Input
+                                  size="small"
+                                  className="flex-1"
+                                  placeholder="输入比较值，如 验证成功 或 CN"
+                                  value={cond.value}
+                                  onChange={(e) => handleUpdateCondition(cond.id, { value: e.target.value })}
+                                />
+                              )}
+                              <Button
+                                size="small"
+                                type="text"
+                                danger
+                                icon={<DeleteOutlined />}
+                                onClick={() => handleRemoveCondition(cond.id)}
+                              />
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </FormSection>
 
               </div>
             ),
           },
           {
             key: 'distribution',
-            label: (
-              <Space size={6}>
-                <SendOutlined />
-                <span>服务分发定义</span>
-                <Tag color={boundKeyIds.length > 0 ? 'success' : 'warning'} className="m-0 text-[10px]">
-                  {boundKeyIds.length > 0 ? `Web API · ${boundKeyIds.length} Key` : '未绑定 Key'}
-                </Tag>
-                {mqEnabled && (
-                  <Tag color="purple" className="m-0 text-[10px]">
-                    MQ 已启用
-                  </Tag>
-                )}
-              </Space>
-            ),
+            label: `分发与授权（${boundKeyIds.length ? `已绑定 ${boundKeyIds.length} 个凭证` : '未绑定凭证'}${mqEnabled ? '，MQ 已启用' : ''}）`,
             children: (
               <div className="flex flex-col gap-3 pb-4">
                 {/* 1. Web API 分发配置（本期核心支持） */}
-                <Card
-                  size="small"
-                  className="shadow-none border-blue-200"
-                  title={
-                    <Space size={6}>
-                      <ApiOutlined className="text-blue-600" />
-                      <span>Web API 分发配置</span>
-                      <Tag color="success" className="m-0 text-[11px]">
-                        已开启
-                      </Tag>
-                    </Space>
-                  }
-                >
+                <FormSection title="Web API 授权">
                   <div className="flex flex-col gap-3">
                     <div>
                       <div className="text-xs text-gray-500 mb-1">标准数据消费端点（只读）</div>
@@ -1209,8 +1039,7 @@ export const SubscriptionDesignerDrawer: React.FC<SubscriptionDesignerDrawerProp
 
                     <div>
                       <div className="text-xs text-gray-500 mb-1.5">
-                        <LockOutlined className="mr-1" />
-                        绑定授权访问的 API Key（仅已绑定且处于启用状态的 API Key 有权调用此 Web API）
+                        仅已绑定且启用的 API Key 可以访问此订阅。
                       </div>
                       <Transfer
                         dataSource={apiKeys.map((k) => ({
@@ -1231,14 +1060,9 @@ export const SubscriptionDesignerDrawer: React.FC<SubscriptionDesignerDrawerProp
                         listStyle={{ width: '46%', height: 240 }}
                         render={(item) => (
                           <Space size={4} className="text-xs">
-                            <Tag
-                              color={item.status === 'Active' ? 'blue' : 'default'}
-                              className="m-0 text-[10px] leading-4 px-1"
-                            >
-                              {item.status === 'Active' ? '启用' : '禁用'}
-                            </Tag>
+                            {item.status !== 'Active' && <span>已禁用</span>}
                             <span className="font-medium">{item.title}</span>
-                            <span className="text-[11px] font-mono text-gray-400">
+                            <span className="text-xs font-mono text-gray-400">
                               ({item.keyPrefix}...)
                             </span>
                           </Space>
@@ -1249,30 +1073,18 @@ export const SubscriptionDesignerDrawer: React.FC<SubscriptionDesignerDrawerProp
                           type="warning"
                           showIcon
                           className="mt-2 py-1 text-xs"
-                          message="当前未绑定任何 API Key。订阅创建后外部 Web API 请求将被 401/403 拦截，可稍后在「API Key 授权管理」中补充绑定。"
+                          message="尚未授权，API 请求将被拒绝。可在 API Key 授权管理中补充授权。"
                         />
                       )}
                     </div>
                   </div>
-                </Card>
+                </FormSection>
 
                 {/* 2. MQ 消息队列分发配置 */}
-                <Card
-                  size="small"
-                  className={`shadow-none ${mqEnabled ? 'border-purple-300' : 'bg-gray-50/70'}`}
-                  title={
-                    <Space size={6}>
-                      <CloudServerOutlined className={mqEnabled ? 'text-purple-600' : 'text-gray-400'} />
-                      <span className={mqEnabled ? 'text-gray-800' : 'text-gray-500'}>
-                        MQ 消息队列（事件驱动主动推送）
-                      </span>
-                      <Tag color={mqEnabled ? 'purple' : 'default'} className="m-0 text-[11px]">
-                        {mqEnabled ? '已开启' : '未启用'}
-                      </Tag>
-                    </Space>
-                  }
+                <FormSection
+                  title="MQ 消息推送"
                   extra={
-                    <Switch
+                    <Switch className="mdm-status-switch"
                       size="small"
                       checked={mqEnabled}
                       onChange={(checked) => {
@@ -1380,7 +1192,7 @@ export const SubscriptionDesignerDrawer: React.FC<SubscriptionDesignerDrawerProp
                                   <span className="font-medium text-gray-700">
                                     {MQ_TRIGGER_META[t].label}
                                   </span>
-                                  <span className="text-[11px] text-gray-400 ml-1.5">
+                                  <span className="text-xs text-gray-400 ml-1.5">
                                     — {MQ_TRIGGER_META[t].desc}
                                   </span>
                                 </Checkbox>
@@ -1392,42 +1204,15 @@ export const SubscriptionDesignerDrawer: React.FC<SubscriptionDesignerDrawerProp
                     </div>
                   ) : (
                     <div className="text-xs text-gray-400">
-                      开启后，可在成员实时变更、版本封版切标或手工补推时，基于 Transactional Outbox 将符合本订阅格式（含脱敏与行过滤）的 CloudEvents JSON 消息主动推送至 Kafka / RabbitMQ / RocketMQ。
+                      开启后可配置触发时机、路由和重试。原型仅模拟投递，不连接消息队列。
                     </div>
                   )}
-                </Card>
+                </FormSection>
 
-                {/* 3. DB View (ETL) 分发配置（暂时搁置） */}
-                <Card
-                  size="small"
-                  className="shadow-none bg-gray-50/70 border-dashed"
-                  title={
-                    <Space size={6}>
-                      <DatabaseOutlined className="text-gray-400" />
-                      <span className="text-gray-500">DB View（ETL 数据库只读视图）</span>
-                      <Tag className="m-0 text-[11px]">暂时搁置 · 后续支持</Tag>
-                    </Space>
-                  }
-                >
-                  <div className="grid grid-cols-12 gap-3 items-center opacity-75">
-                    <div className="col-span-4">
-                      <div className="text-xs text-gray-400 mb-1">目标只读 Schema</div>
-                      <Input size="small" disabled value="mdm_sub" className="font-mono" />
-                    </div>
-                    <div className="col-span-8">
-                      <div className="text-xs text-gray-400 mb-1">规划物理视图名</div>
-                      <Input
-                        size="small"
-                        disabled
-                        value={`mdm_sub.${viewCode || '<view_code>'}`}
-                        className="font-mono"
-                      />
-                    </div>
-                  </div>
-                  <div className="text-[11px] text-gray-400 mt-2">
-                    说明：本期暂不自动生成数据库物理视图，后续版本将支持在 PostgreSQL 独立只读 Schema 中自动维护视图并随版本标记无感切版。
-                  </div>
-                </Card>
+                <details className="text-xs text-gray-500">
+                  <summary className="cursor-pointer">数据库只读视图（暂不支持）</summary>
+                  规划名称：<code>mdm_sub.{viewCode || '<view_code>'}</code>。保存订阅不会创建视图。
+                </details>
               </div>
             ),
           },

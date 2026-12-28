@@ -1,9 +1,10 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import { VERSION_STATUS_LABELS } from '../../types';
+import { FormSection } from '../WorkControls';
+import { StagingFeedback, StagingMember, StagingStatusFilter } from './StagingControls';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
-  Badge,
   Button,
-  Card,
   Checkbox,
   Col,
   Descriptions,
@@ -16,7 +17,6 @@ import {
   Row,
   Select,
   Space,
-  Statistic,
   Steps,
   Switch,
   Table,
@@ -29,20 +29,12 @@ import {
 } from 'antd';
 import {
   CheckCircleOutlined,
-  CloudUploadOutlined,
-  CodeOutlined,
   CopyOutlined,
-  DatabaseOutlined,
   DownloadOutlined,
-  EditOutlined,
   ExperimentOutlined,
-  FileExcelOutlined,
   InboxOutlined,
   ReloadOutlined,
-  SafetyCertificateOutlined,
   SyncOutlined,
-  ThunderboltOutlined,
-  WarningOutlined,
 } from '@ant-design/icons';
 import type {
   BusinessRule,
@@ -113,6 +105,7 @@ export const ImportWizardModal: React.FC<ImportWizardModalProps> = ({
   resumeBatch,
   onCommitBatch,
 }) => {
+  const uploadSequence = useRef(0);
   const [step, setStep] = useState(0);
 
   // Step 1: 目标与自动生成的 batch_id
@@ -145,24 +138,19 @@ export const ImportWizardModal: React.FC<ImportWizardModalProps> = ({
 
   const modelList = useMemo(() => Object.values(models), [models]);
   const targetModel = useMemo(
-    () => models[selectedModelKey] || modelList[0],
-    [models, selectedModelKey, modelList]
+    () => models[selectedModelKey],
+    [models, selectedModelKey]
   );
   const modelVersions = useMemo(
     () => versions.filter((v) => v.modelKey === targetModel?.key),
     [versions, targetModel]
   );
   const targetVersion = useMemo(
-    () =>
-      modelVersions.find((v) => v.id === selectedVersionId) ||
-      modelVersions.find((v) => v.status === 'Open') ||
-      modelVersions[0],
+    () => modelVersions.find((v) => v.id === selectedVersionId),
     [modelVersions, selectedVersionId]
   );
   const targetEntity = useMemo(
-    () =>
-      targetModel?.entities.find((e) => e.key === selectedEntityKey) ||
-      targetModel?.entities[0],
+    () => targetModel?.entities.find((e) => e.key === selectedEntityKey),
     [targetModel, selectedEntityKey]
   );
 
@@ -198,11 +186,16 @@ export const ImportWizardModal: React.FC<ImportWizardModalProps> = ({
 
   // 弹窗打开初始化
   useEffect(() => {
+    uploadSequence.current++;
     if (!open) return;
+    setMergeStrategy('SKIP_ERRORS');
+    setApplyAutoFill(true);
+    setEditingRow(null);
     if (resumeBatch) {
-      const m = models[resumeBatch.modelKey] || modelList[0];
+      const m = models[resumeBatch.modelKey];
+      if (!m) return;
       setSelectedModelKey(m.key);
-      setSelectedVersionId(resumeBatch.versionId || currentVersion?.id || '');
+      setSelectedVersionId(resumeBatch.versionId || '');
       setSelectedEntityKey(resumeBatch.targetEntity);
       setBatchId(resumeBatch.batchNo);
       setImportMethod(resumeBatch.importMethod);
@@ -212,7 +205,7 @@ export const ImportWizardModal: React.FC<ImportWizardModalProps> = ({
       setRawHeaders([]);
       setRawFileRows([]);
       setColumnMapping({});
-      const ent = m.entities.find((e) => e.key === resumeBatch.targetEntity) || m.entities[0];
+      const ent = m.entities.find((e) => e.key === resumeBatch.targetEntity);
       const initialRows = resumeBatch.stagingRows || [];
       if (ent && initialRows.length > 0) {
         const res = validateStagingRows({
@@ -251,12 +244,36 @@ export const ImportWizardModal: React.FC<ImportWizardModalProps> = ({
       setStagingRows([]);
       setStatusFilter('ALL');
       setTypeFilter('ALL');
-      setMergeStrategy('SKIP_ERRORS');
-      setApplyAutoFill(true);
       setStep(0);
     }
   }, [open, resumeBatch]);
 
+  const nextBatchId = () => generateBatchId([...existingBatchIds, batchId, ...etlPool.map((b) => b.batchId)]);
+
+  const resetSource = (method: ImportMethod) => {
+    uploadSequence.current++;
+    if (claimedEtlBatchId) setBatchId(nextBatchId());
+    setImportMethod(method);
+    setSourceSystem(method === 'FILE' ? 'Excel附件导入' : 'SAP');
+    setDefaultImportType(0);
+    setStagingRows([]);
+    setRawHeaders([]);
+    setRawFileRows([]);
+    setColumnMapping({});
+    setUploadedFileName('');
+    setClaimedEtlBatchId(undefined);
+    setStatusFilter('ALL');
+    setTypeFilter('ALL');
+  };
+
+  const changeSource = (method: ImportMethod) => {
+    if (!stagingRows.length && !uploadedFileName) return resetSource(method);
+    Modal.confirm({
+      title: '切换导入方式？',
+      content: '将清除当前选择、字段映射和未保存的修正。待认领的 ETL 批次不会删除。',
+      okText: '切换', cancelText: '取消', onOk: () => resetSource(method),
+    });
+  };
   const handleModelSelect = (nextModelKey: ModelKey) => {
     setSelectedModelKey(nextModelKey);
     const m = models[nextModelKey];
@@ -267,20 +284,12 @@ export const ImportWizardModal: React.FC<ImportWizardModalProps> = ({
       versions.find((v) => v.modelKey === nextModelKey && v.status === 'Open') ||
       versions.find((v) => v.modelKey === nextModelKey);
     setSelectedVersionId(openVer?.id || '');
-    setStagingRows([]);
-    setRawHeaders([]);
-    setRawFileRows([]);
-    setUploadedFileName('');
-    setClaimedEtlBatchId(undefined);
+    resetSource(importMethod);
   };
 
   const handleEntitySelect = (nextEntityKey: string) => {
     setSelectedEntityKey(nextEntityKey);
-    setStagingRows([]);
-    setRawHeaders([]);
-    setRawFileRows([]);
-    setUploadedFileName('');
-    setClaimedEtlBatchId(undefined);
+    resetSource(importMethod);
   };
 
   const handleCopyText = (text: string, label: string) => {
@@ -306,8 +315,10 @@ export const ImportWizardModal: React.FC<ImportWizardModalProps> = ({
   // Step 2 - 附件上传解析
   const handleUploadFile = async (file: File) => {
     if (!targetEntity) return false;
+    const sequence = ++uploadSequence.current;
     try {
       const parsed = await parseImportFile(file);
+      if (sequence !== uploadSequence.current) return false;
       if (!parsed.rows.length) {
         message.warning('上传文件中未解析到数据行，请检查工作表内容');
         return false;
@@ -331,6 +342,7 @@ export const ImportWizardModal: React.FC<ImportWizardModalProps> = ({
       setStagingRows([]);
       message.success(`已解析文件「${parsed.fileName}」，共 ${parsed.rows.length} 行待暂存数据`);
     } catch (err: any) {
+      if (sequence !== uploadSequence.current) return false;
       message.error(`解析文件失败: ${err?.message || '格式不支持'}`);
     }
     return false;
@@ -339,12 +351,12 @@ export const ImportWizardModal: React.FC<ImportWizardModalProps> = ({
   // Step 2 - 一键载入附件演示数据
   const handleLoadFileDemo = () => {
     if (!targetEntity) return;
+    uploadSequence.current++;
     const demoRows = buildSampleStagingRows(targetEntity, existingRecords, batchId, 'FILE');
     setUploadedFileName(`${stgTableName}_演示数据.xlsx`);
     setRawHeaders([]);
     setRawFileRows([]);
     setStagingRows(demoRows);
-    message.success(`已载入 ${demoRows.length} 条附件演示数据到暂存表 ${stgTableName} (batch_id: ${batchId})`);
   };
 
   // Step 2 - 模拟外部 ETL 按当前 batch_id 写入 stg_* 表
@@ -365,7 +377,7 @@ export const ImportWizardModal: React.FC<ImportWizardModalProps> = ({
     onUpdateEtlPool((prev) => [newPending, ...prev.filter((p) => p.batchId !== batchId)]);
     setClaimedEtlBatchId(batchId);
     setStagingRows(simRows);
-    message.success(`已模拟外部 ETL 写入 ${simRows.length} 条记录至 ${stgTableName} (batch_id: ${batchId})`);
+    message.success(`已模拟写入 ${simRows.length} 条记录`);
   };
 
   // Step 2 - 认领已有 ETL 批次
@@ -374,7 +386,7 @@ export const ImportWizardModal: React.FC<ImportWizardModalProps> = ({
     setClaimedEtlBatchId(pending.batchId);
     setSourceSystem(pending.sourceSystem);
     setStagingRows(pending.rows.map((r) => ({ ...r, batchId: pending.batchId })));
-    message.success(`已认领暂存表 ${pending.stagingTableName} 中的批次 ${pending.batchId}（${pending.rows.length} 条）`);
+    message.success(`已认领 ${pending.batchId}（${pending.rows.length} 条）`);
   };
 
   // Step 2 -> Step 3 校验推进
@@ -388,15 +400,12 @@ export const ImportWizardModal: React.FC<ImportWizardModalProps> = ({
       message.warning(
         importMethod === 'FILE'
           ? '请先上传 Excel/CSV 文件，或点击「载入演示数据」'
-          : '请先认领 stg_* 暂存表中的 ETL 批次，或点击「模拟外部 ETL 按当前 batch_id 写入数据」'
+          : '请先认领批次或模拟 ETL 写入'
       );
       return;
     }
-    const validated = runPreValidation(rowsToValidate);
-    const sum = summarizeStagingRows(validated);
-    message.info(
-      `预校验完成：通过 ${sum.validCount} 条，告警 ${sum.warningCount} 条，阻断异常 ${sum.errorCount} 条`
-    );
+    uploadSequence.current++;
+    runPreValidation(rowsToValidate);
     setStep(2);
   };
 
@@ -448,7 +457,7 @@ export const ImportWizardModal: React.FC<ImportWizardModalProps> = ({
 
   // 保存为暂存批次（暂不正式入库）
   const handleSaveAsStagedBatch = () => {
-    if (!targetModel || !targetEntity) return;
+    if (!canProceedStep1 || !targetModel || !targetEntity) return;
     const sum = summarizeStagingRows(stagingRows);
     const nowStr = new Date().toISOString().slice(0, 19).replace('T', ' ');
     const batch: ImportBatch = {
@@ -463,7 +472,7 @@ export const ImportWizardModal: React.FC<ImportWizardModalProps> = ({
       stagingTableName: stgTableName,
       fileName: importMethod === 'FILE' ? uploadedFileName || undefined : undefined,
       totalCount: sum.totalCount,
-      successCount: sum.validCount + sum.warningCount,
+      successCount: sum.validCount + sum.warningCount + sum.mergedCount,
       warningCount: sum.warningCount,
       errorCount: sum.errorCount,
       skippedCount: sum.skippedCount,
@@ -471,7 +480,7 @@ export const ImportWizardModal: React.FC<ImportWizardModalProps> = ({
       createCount: sum.createCount,
       updateCount: sum.updateCount,
       deleteCount: sum.deleteCount,
-      status: sum.errorCount > 0 ? 'HAS_ERRORS' : 'VALIDATED',
+      status: sum.mergedCount ? 'PARTIAL_MERGED' : sum.errorCount ? 'HAS_ERRORS' : 'VALIDATED',
       createdBy: '张明远 (当前用户)',
       createdAt: resumeBatch?.createdAt || nowStr,
       stagingRows,
@@ -483,7 +492,7 @@ export const ImportWizardModal: React.FC<ImportWizardModalProps> = ({
 
   // Step 4 - 确认执行正式导入
   const handleConfirmFormalImport = () => {
-    if (!targetModel || !targetEntity) return;
+    if (!canProceedStep1 || !targetModel || !targetEntity || !actionableRows.length || strictBlocked) return;
     try {
       const mergeRes = executeBatchMerge({
         batchId,
@@ -559,36 +568,23 @@ export const ImportWizardModal: React.FC<ImportWizardModalProps> = ({
   );
 
   const canProceedStep1 = Boolean(targetModel && targetVersion && targetVersion.status === 'Open' && targetEntity);
-
+  const strictBlocked = mergeStrategy === 'STRICT' && summary.errorCount > 0;
+  const planned = summarizeStagingRows(actionableRows);
   return (
     <>
       <Modal
         width={1060}
         destroyOnClose
-        title={
-          <Space size={8}>
-            <CloudUploadOutlined />
-            <span>主数据批量导入向导</span>
-            {batchId && (
-              <Tag color="geekblue" className="font-mono">
-                batch_id: {batchId}
-              </Tag>
-            )}
-            {targetEntity && (
-              <Tag color="cyan" className="font-mono">
-                {stgTableName}
-              </Tag>
-            )}
-          </Space>
-        }
+        className="mdm-form-modal"
+        title={<Space>批量导入{step > 0 && <code className="text-xs font-normal text-gray-500">{batchId}</code>}</Space>}
         open={open}
         onCancel={onClose}
         footer={
           <div className="flex justify-between items-center">
             <div>
               {step >= 2 && stagingRows.length > 0 && (
-                <Button onClick={handleSaveAsStagedBatch}>
-                  暂存退出（保留至批次列表）
+                <Button disabled={!canProceedStep1} onClick={handleSaveAsStagedBatch}>
+                  暂存并退出
                 </Button>
               )}
             </div>
@@ -606,12 +602,12 @@ export const ImportWizardModal: React.FC<ImportWizardModalProps> = ({
                   disabled={!canProceedStep1}
                   onClick={() => setStep(1)}
                 >
-                  下一步：选择导入方式
+                  下一步
                 </Button>
               )}
               {step === 1 && (
                 <Button type="primary" onClick={handleGoToStep3}>
-                  下一步：执行业务规则预校验
+                  预校验
                 </Button>
               )}
               {step === 2 && (
@@ -620,17 +616,17 @@ export const ImportWizardModal: React.FC<ImportWizardModalProps> = ({
                   disabled={stagingRows.length === 0}
                   onClick={() => setStep(3)}
                 >
-                  下一步：确认正式导入
+                  下一步
                 </Button>
               )}
               {step === 3 && (
                 <Button
                   type="primary"
                   icon={<CheckCircleOutlined />}
-                  disabled={mergeStrategy === 'STRICT' && summary.errorCount > 0}
+                  disabled={!canProceedStep1 || strictBlocked || !actionableRows.length}
                   onClick={handleConfirmFormalImport}
                 >
-                  确认执行正式导入
+                  确认入库
                 </Button>
               )}
             </Space>
@@ -641,23 +637,13 @@ export const ImportWizardModal: React.FC<ImportWizardModalProps> = ({
           size="small"
           className="mb-4"
           current={step}
-          items={[
-            { title: '1. 选择目标', description: '模型 / 版本 / 实体' },
-            { title: '2. 选择导入方式', description: '附件导入 / ETL写入stg_*' },
-            { title: '3. 业务规则预校验', description: 'L1+L3预检与在线修正' },
-            { title: '4. 正式导入', description: '合并入库与审计日志' },
-          ]}
+          items={['选择目标', '准备数据', '检查数据', '确认入库'].map((title) => ({ title }))}
         />
 
         {/* ==================== Step 1: 选择目标 ==================== */}
         {step === 0 && (
           <div className="flex flex-col gap-3">
-            <Alert
-              type="info"
-              showIcon
-              message="系统已自动生成本次导入任务的唯一 batch_id，后续上传暂存、外部 ETL 写入识别、规则预校验与正式入库均按该 batch_id 关联追踪。"
-            />
-            <Card size="small" title="导入任务目标配置">
+            <FormSection title="导入目标">
               <Row gutter={[16, 12]}>
                 <Col span={8}>
                   <div className="text-xs text-gray-500 mb-1">目标模型 *</div>
@@ -672,29 +658,13 @@ export const ImportWizardModal: React.FC<ImportWizardModalProps> = ({
                   />
                 </Col>
                 <Col span={8}>
-                  <div className="text-xs text-gray-500 mb-1">目标版本（仅 Open 状态允许写入）*</div>
+                  <div className="text-xs text-gray-500 mb-1">目标版本 *</div>
                   <Select
                     className="w-full"
                     value={targetVersion?.id}
                     onChange={setSelectedVersionId}
                     options={modelVersions.map((v) => ({
-                      label: (
-                        <Space size={6}>
-                          <span>{v.name}</span>
-                          <Tag
-                            color={
-                              v.status === 'Open'
-                                ? 'success'
-                                : v.status === 'Locked'
-                                  ? 'warning'
-                                  : 'default'
-                            }
-                            style={{ marginInlineEnd: 0 }}
-                          >
-                            {v.status}
-                          </Tag>
-                        </Space>
-                      ),
+                      label: `${v.name}（${VERSION_STATUS_LABELS[v.status]}）`,
                       value: v.id,
                       disabled: v.status !== 'Open',
                     }))}
@@ -714,23 +684,24 @@ export const ImportWizardModal: React.FC<ImportWizardModalProps> = ({
                 </Col>
               </Row>
 
-              {targetVersion && targetVersion.status !== 'Open' && (
+              {!canProceedStep1 && (
                 <Alert
                   className="mt-3"
                   type="error"
                   showIcon
-                  message={`当前所选版本 ${targetVersion.name} 状态为 ${targetVersion.status}，不允许执行批量导入，请选择 Open 状态版本`}
+                  message="请选择可写版本和目标实体。锁定或已提交的版本不能导入。"
                 />
               )}
 
               <Divider className="my-3" />
 
-              <Descriptions size="small" column={3} bordered>
-                <Descriptions.Item label="自动生成 batch_id">
+              <Descriptions size="small" column={2} bordered>
+                <Descriptions.Item label="批次编号">
                   <Space size={6}>
-                    <span className="font-mono font-semibold text-blue-700">{batchId}</span>
+                    <span className="font-mono font-semibold">{batchId}</span>
                     <Tooltip title="复制 batch_id">
                       <Button
+                        aria-label="复制批次编号"
                         size="small"
                         type="text"
                         icon={<CopyOutlined />}
@@ -739,120 +710,38 @@ export const ImportWizardModal: React.FC<ImportWizardModalProps> = ({
                     </Tooltip>
                     <Tooltip title="重新生成 batch_id">
                       <Button
+                        aria-label="重新生成批次编号"
                         size="small"
                         type="text"
                         icon={<ReloadOutlined />}
-                        onClick={() =>
-                          setBatchId(generateBatchId([...existingBatchIds, batchId]))
-                        }
+                        disabled={!!claimedEtlBatchId || !!stagingRows.length}
+                        onClick={() => setBatchId(nextBatchId())}
                       />
                     </Tooltip>
                   </Space>
                 </Descriptions.Item>
-                <Descriptions.Item label="自动关联暂存表">
-                  <Tag color="cyan" className="font-mono">
-                    {stgTableName}
-                  </Tag>
-                </Descriptions.Item>
-                <Descriptions.Item label="目标主数据物理表">
-                  <Tag color="blue" className="font-mono">
-                    {targetEntity?.tableName || '-'}
-                  </Tag>
-                </Descriptions.Item>
-                <Descriptions.Item label="当前有效成员数">
-                  <span className="font-semibold">{activeMemberCount}</span> 条
-                </Descriptions.Item>
-                <Descriptions.Item label="生效业务规则数">
-                  <span className="font-semibold text-blue-600">{activeEntityRules.length}</span> 条（含 L1 固有约束）
-                </Descriptions.Item>
-                <Descriptions.Item label="支持操作类型">
-                  <Space size={4} wrap>
-                    <Tag color="blue">0:新增/更新</Tag>
-                    <Tag color="green">1:新增</Tag>
-                    <Tag color="gold">2:修改</Tag>
-                    <Tag color="red">3:软删除</Tag>
-                  </Space>
-                </Descriptions.Item>
+                <Descriptions.Item label="暂存表"><code>{stgTableName}</code></Descriptions.Item>
+                <Descriptions.Item label="目标表"><code>{targetEntity?.tableName || '-'}</code></Descriptions.Item>
+                <Descriptions.Item label="有效成员">{activeMemberCount} 条</Descriptions.Item>
+                <Descriptions.Item label="生效业务规则">{activeEntityRules.length} 条</Descriptions.Item>
+                <Descriptions.Item label="操作类型">0 新增或更新，1 新增，2 修改，3 软删除</Descriptions.Item>
               </Descriptions>
-            </Card>
+            </FormSection>
           </div>
         )}
 
         {/* ==================== Step 2: 选择导入方式 ==================== */}
         {step === 1 && targetEntity && (
           <div className="flex flex-col gap-3">
-            <Row gutter={12}>
-              <Col span={12}>
-                <Card
-                  size="small"
-                  hoverable
-                  onClick={() => {
-                    setImportMethod('FILE');
-                    setSourceSystem('Excel附件导入');
-                  }}
-                  style={{
-                    borderColor: importMethod === 'FILE' ? '#1677ff' : '#e5e7eb',
-                    background: importMethod === 'FILE' ? '#f0f7ff' : '#fff',
-                  }}
-                >
-                  <Space align="start">
-                    <FileExcelOutlined style={{ fontSize: 22, color: '#1677ff' }} />
-                    <div>
-                      <div className="font-semibold">
-                        方式一：附件导入（Excel / CSV）
-                        {importMethod === 'FILE' && (
-                          <Tag color="blue" className="ml-2">
-                            当前选择
-                          </Tag>
-                        )}
-                      </div>
-                      <div className="text-xs text-gray-500 mt-0.5">
-                        下载实体标准 Excel 模板（.xlsx）填报后上传，系统解析并写入{' '}
-                        <code>{stgTableName}</code>
-                      </div>
-                    </div>
-                  </Space>
-                </Card>
-              </Col>
-              <Col span={12}>
-                <Card
-                  size="small"
-                  hoverable
-                  onClick={() => {
-                    setImportMethod('ETL');
-                    if (sourceSystem === 'Excel附件导入') setSourceSystem('SAP');
-                  }}
-                  style={{
-                    borderColor: importMethod === 'ETL' ? '#1677ff' : '#e5e7eb',
-                    background: importMethod === 'ETL' ? '#f0f7ff' : '#fff',
-                  }}
-                >
-                  <Space align="start">
-                    <DatabaseOutlined style={{ fontSize: 22, color: '#722ed1' }} />
-                    <div>
-                      <div className="font-semibold">
-                        方式二：ETL 导入（外部写入 stg_* 表）
-                        {importMethod === 'ETL' && (
-                          <Tag color="purple" className="ml-2">
-                            当前选择
-                          </Tag>
-                        )}
-                      </div>
-                      <div className="text-xs text-gray-500 mt-0.5">
-                        外部 ETL（DataX / Kettle / SQL）按 <code>batch_id</code> 写入{' '}
-                        <code>{stgTableName}</code> 后，在此检测认领
-                      </div>
-                    </div>
-                  </Space>
-                </Card>
-              </Col>
-            </Row>
+            <Radio.Group value={importMethod} onChange={(e) => changeSource(e.target.value)}>
+              <Radio value="FILE">附件导入</Radio>
+              <Radio value="ETL">ETL 暂存表</Radio>
+            </Radio.Group>
 
             {/* 附件导入面板 */}
             {importMethod === 'FILE' && (
-              <Card
-                size="small"
-                title="Excel 附件上传与暂存解析"
+              <FormSection
+                title="导入文件"
                 extra={
                   <Space>
                     <Button
@@ -863,7 +752,7 @@ export const ImportWizardModal: React.FC<ImportWizardModalProps> = ({
                         message.success(`已生成并下载标准 Excel 模板：${stgTableName}_导入模板.xlsx`);
                       }}
                     >
-                      下载 Excel 标准模板 (.xlsx)
+                      下载 Excel 模板
                     </Button>
                     <Button
                       size="small"
@@ -871,7 +760,7 @@ export const ImportWizardModal: React.FC<ImportWizardModalProps> = ({
                       icon={<ExperimentOutlined />}
                       onClick={handleLoadFileDemo}
                     >
-                      载入演示数据（含 0/1/2/3 与异常）
+                      载入演示数据
                     </Button>
                   </Space>
                 }
@@ -891,12 +780,12 @@ export const ImportWizardModal: React.FC<ImportWizardModalProps> = ({
                     />
                   </Space>
                   <Space size={6}>
-                    <span className="text-xs text-gray-600">缺省 import_type（文件未指定该列时生效）：</span>
+                    <span className="text-xs text-gray-600">默认操作（文件未指定时）：</span>
                     <Select
                       size="small"
                       style={{ width: 210 }}
                       value={defaultImportType}
-                      onChange={setDefaultImportType}
+                      onChange={(value) => { setDefaultImportType(value); if (rawFileRows.length) setStagingRows([]); }}
                       options={([0, 1, 2, 3] as ImportType[]).map((t) => ({
                         label: IMPORT_TYPE_META[t].label,
                         value: t,
@@ -975,9 +864,10 @@ export const ImportWizardModal: React.FC<ImportWizardModalProps> = ({
                               placeholder="未映射（留空或走默认值）"
                               style={{ width: 240 }}
                               value={columnMapping[r.target] || undefined}
-                              onChange={(val) =>
-                                setColumnMapping((prev) => ({ ...prev, [r.target]: val || '' }))
-                              }
+                              onChange={(val) => {
+                                setColumnMapping((prev) => ({ ...prev, [r.target]: val || '' }));
+                                setStagingRows([]);
+                              }}
                               options={rawHeaders.map((h) => ({ label: h, value: h }))}
                             />
                           ),
@@ -986,23 +876,14 @@ export const ImportWizardModal: React.FC<ImportWizardModalProps> = ({
                     />
                   </div>
                 )}
-              </Card>
+              </FormSection>
             )}
 
             {/* ETL 导入面板 */}
             {importMethod === 'ETL' && (
               <div className="flex flex-col gap-3">
-                <Card
-                  size="small"
-                  title={
-                    <Space size={8}>
-                      <CodeOutlined />
-                      <span>
-                        外部 ETL 写入指引（目标表：<code>{stgTableName}</code>，任务批次：
-                        <code>{batchId}</code>）
-                      </span>
-                    </Space>
-                  }
+                <FormSection
+                  title={`写入示例：${stgTableName}`}
                   extra={
                     <Space>
                       <Select
@@ -1017,12 +898,10 @@ export const ImportWizardModal: React.FC<ImportWizardModalProps> = ({
                       />
                       <Button
                         size="small"
-                        type="primary"
-                        ghost
-                        icon={<ThunderboltOutlined />}
+                        disabled={!!claimedEtlBatchId}
                         onClick={handleSimulateEtlWrite}
                       >
-                        模拟外部 ETL 按当前 batch_id 写入数据
+                        模拟 ETL 写入
                       </Button>
                     </Space>
                   }
@@ -1069,21 +948,13 @@ export const ImportWizardModal: React.FC<ImportWizardModalProps> = ({
                       },
                     ]}
                   />
-                </Card>
+                </FormSection>
 
-                <Card
-                  size="small"
-                  title={
-                    <Space>
-                      <span>已写入 {stgTableName} 的待处理 ETL 批次</span>
-                      <Badge count={matchingEtlBatches.length} showZero color="#1677ff" />
-                    </Space>
-                  }
-                >
+                <FormSection title={`待认领批次 (${matchingEtlBatches.length})`}>
                   {matchingEtlBatches.length === 0 ? (
                     <Empty
                       image={Empty.PRESENTED_IMAGE_SIMPLE}
-                      description={`暂未检测到写入 ${stgTableName} 的待认领 ETL 数据，可点击上方「模拟外部 ETL 按当前 batch_id 写入数据」体验完整流程`}
+                      description="暂无待认领批次"
                     />
                   ) : (
                     <Table<EtlPendingBatch>
@@ -1106,7 +977,7 @@ export const ImportWizardModal: React.FC<ImportWizardModalProps> = ({
                         {
                           title: '暂存表',
                           dataIndex: 'stagingTableName',
-                          render: (v) => <Tag color="cyan">{v}</Tag>,
+                          render: (v) => <code>{v}</code>,
                         },
                         {
                           title: '待校验行数',
@@ -1121,7 +992,7 @@ export const ImportWizardModal: React.FC<ImportWizardModalProps> = ({
                           render: (_, r) => (
                             <Button
                               size="small"
-                              type={claimedEtlBatchId === r.batchId ? 'primary' : 'default'}
+                              disabled={claimedEtlBatchId === r.batchId}
                               onClick={() => handleClaimEtlBatch(r)}
                             >
                               {claimedEtlBatchId === r.batchId ? '已选中' : '认领此批次'}
@@ -1131,7 +1002,7 @@ export const ImportWizardModal: React.FC<ImportWizardModalProps> = ({
                       ]}
                     />
                   )}
-                </Card>
+                </FormSection>
               </div>
             )}
           </div>
@@ -1140,79 +1011,18 @@ export const ImportWizardModal: React.FC<ImportWizardModalProps> = ({
         {/* ==================== Step 3: 业务规则预校验 ==================== */}
         {step === 2 && targetEntity && (
           <div className="flex flex-col gap-3">
-            <Row gutter={10}>
-              <Col span={4}>
-                <Card size="small" bodyStyle={{ padding: '8px 12px' }}>
-                  <Statistic title="暂存总行数" value={summary.totalCount} valueStyle={{ fontSize: 18 }} />
-                </Card>
-              </Col>
-              <Col span={4}>
-                <Card size="small" bodyStyle={{ padding: '8px 12px' }}>
-                  <Statistic
-                    title="校验通过"
-                    value={summary.validCount}
-                    valueStyle={{ fontSize: 18, color: '#389e0d' }}
-                  />
-                </Card>
-              </Col>
-              <Col span={4}>
-                <Card size="small" bodyStyle={{ padding: '8px 12px' }}>
-                  <Statistic
-                    title="通过(含告警)"
-                    value={summary.warningCount}
-                    valueStyle={{ fontSize: 18, color: '#d48806' }}
-                  />
-                </Card>
-              </Col>
-              <Col span={4}>
-                <Card size="small" bodyStyle={{ padding: '8px 12px' }}>
-                  <Statistic
-                    title="阻断异常"
-                    value={summary.errorCount}
-                    valueStyle={{ fontSize: 18, color: summary.errorCount > 0 ? '#cf1322' : '#9ca3af' }}
-                  />
-                </Card>
-              </Col>
-              <Col span={8}>
-                <Card size="small" bodyStyle={{ padding: '8px 12px' }}>
-                  <div className="text-xs text-gray-500 mb-1">预计执行操作分布</div>
-                  <Space size={6} wrap>
-                    <Tag color="green">新增 {summary.createCount}</Tag>
-                    <Tag color="blue">修改 {summary.updateCount}</Tag>
-                    <Tag color="volcano">软删除 {summary.deleteCount}</Tag>
-                    {summary.noopDeleteCount > 0 && (
-                      <Tag color="default">幂等跳过 {summary.noopDeleteCount}</Tag>
-                    )}
-                    {summary.skippedCount > 0 && (
-                      <Tag color="default">已跳过 {summary.skippedCount}</Tag>
-                    )}
-                  </Space>
-                </Card>
-              </Col>
-            </Row>
+            <div className="text-sm">预计新增 {planned.createCount}，修改 {planned.updateCount}，软删除 {planned.deleteCount}，幂等跳过 {planned.noopDeleteCount}</div>
 
             <div className="flex justify-between items-center flex-wrap gap-2">
               <Space size={8} wrap>
-                <Select
-                  size="small"
-                  style={{ width: 140 }}
-                  value={statusFilter}
-                  onChange={setStatusFilter}
-                  options={[
-                    { label: '全部校验状态', value: 'ALL' },
-                    { label: '阻断异常 (ERROR)', value: 'ERROR' },
-                    { label: '通过含告警 (WARN)', value: 'WARN' },
-                    { label: '校验通过 (VALID)', value: 'VALID' },
-                    { label: '已跳过 (SKIPPED)', value: 'SKIPPED' },
-                  ]}
-                />
+                <StagingStatusFilter rows={stagingRows} value={statusFilter} onChange={setStatusFilter} />
                 <Select
                   size="small"
                   style={{ width: 155 }}
                   value={typeFilter}
                   onChange={setTypeFilter}
                   options={[
-                    { label: '全部 import_type', value: 'ALL' },
+                    { label: '全部操作类型', value: 'ALL' },
                     { label: '0 - 新增或更新', value: '0' },
                     { label: '1 - 新增', value: '1' },
                     { label: '2 - 修改', value: '2' },
@@ -1237,20 +1047,21 @@ export const ImportWizardModal: React.FC<ImportWizardModalProps> = ({
               rowKey="id"
               pagination={{ pageSize: 6, showSizeChanger: false }}
               scroll={{ x: 960 }}
+              tableLayout="fixed"
               dataSource={filteredStagingRows}
               columns={[
                 { title: '行号', dataIndex: 'rowNo', width: 52 },
                 {
-                  title: 'import_type',
+                  title: '操作类型',
                   dataIndex: 'importType',
                   width: 145,
                   render: (val: ImportType, r) =>
                     r.importStatus === 'MERGED' ? (
-                      <Tag color={IMPORT_TYPE_META[val].color}>{IMPORT_TYPE_META[val].shortLabel}</Tag>
+                      IMPORT_TYPE_META[val].shortLabel
                     ) : (
                       <Select
                         size="small"
-                        style={{ width: 132 }}
+                        className="w-full"
                         value={val}
                         onChange={(next) => handleChangeRowImportType(r.id, next)}
                         options={([0, 1, 2, 3] as ImportType[]).map((t) => ({
@@ -1264,43 +1075,11 @@ export const ImportWizardModal: React.FC<ImportWizardModalProps> = ({
                   title: '判定动作',
                   dataIndex: 'resolvedAction',
                   width: 90,
-                  render: (act) =>
-                    act ? (
-                      <Tag color={RESOLVED_ACTION_META[act as keyof typeof RESOLVED_ACTION_META].color}>
-                        {RESOLVED_ACTION_META[act as keyof typeof RESOLVED_ACTION_META].label}
-                      </Tag>
-                    ) : (
-                      '-'
-                    ),
+                  render: (act) => act ? RESOLVED_ACTION_META[act as keyof typeof RESOLVED_ACTION_META].label : '-',
                 },
                 {
-                  title: '编码 (Code)',
-                  dataIndex: 'code',
-                  width: 145,
-                  render: (v, r) => (
-                    <div>
-                      <span className="font-mono font-medium">{v || '(空)'}</span>
-                      {r.autoFillChanges && r.autoFillChanges.length > 0 && (
-                        <div>
-                          <Tooltip
-                            title={r.autoFillChanges
-                              .map((c) => `${c.field}: "${c.oldValue}" → "${c.newValue}" (${c.ruleName})`)
-                              .join('；')}
-                          >
-                            <Tag color="green" className="mt-0.5 text-[11px]">
-                              自动清洗 ×{r.autoFillChanges.length}
-                            </Tag>
-                          </Tooltip>
-                        </div>
-                      )}
-                    </div>
-                  ),
-                },
-                {
-                  title: '名称 (Name)',
-                  dataIndex: 'name',
-                  width: 170,
-                  ellipsis: true,
+                  title: '名称 / 编码', key: 'member', width: 175,
+                  render: (_, r) => <StagingMember row={r} />,
                 },
                 {
                   title: '状态',
@@ -1313,45 +1092,13 @@ export const ImportWizardModal: React.FC<ImportWizardModalProps> = ({
                   ),
                 },
                 {
-                  title: '规则预检结果 / 变更 Diff',
-                  key: 'msg',
-                  render: (_, r) => (
-                    <div className="text-xs space-y-0.5">
-                      {r.errorMessages.map((m, idx) => (
-                        <div key={`e-${idx}`} className="text-red-600">
-                          • {m}
-                        </div>
-                      ))}
-                      {r.warningMessages.map((m, idx) => (
-                        <div key={`w-${idx}`} className="text-amber-600">
-                          • [告警] {m}
-                        </div>
-                      ))}
-                      {r.diffPreview && r.diffPreview.length > 0 && (
-                        <div className="text-gray-500">
-                          变更预览：
-                          {r.diffPreview.slice(0, 3).map((d) => (
-                            <span key={d.field} className="mr-2">
-                              <b>{d.label}</b>:{' '}
-                              <span className="diff-old">{d.oldValue}</span> →{' '}
-                              <span className="diff-new">{d.newValue}</span>
-                            </span>
-                          ))}
-                          {r.diffPreview.length > 3 && `等 ${r.diffPreview.length} 项`}
-                        </div>
-                      )}
-                      {r.errorMessages.length === 0 &&
-                        r.warningMessages.length === 0 &&
-                        (!r.diffPreview || r.diffPreview.length === 0) && (
-                          <span className="text-green-600">全部 L1 + L3 业务规则校验通过</span>
-                        )}
-                    </div>
-                  ),
+                  title: '问题与变更', key: 'feedback',
+                  render: (_, r) => <StagingFeedback row={r} />,
                 },
                 {
                   title: '操作',
                   key: 'op',
-                  width: 115,
+                  width: 134,
                   fixed: 'right',
                   render: (_, r) =>
                     r.importStatus === 'MERGED' ? (
@@ -1363,7 +1110,6 @@ export const ImportWizardModal: React.FC<ImportWizardModalProps> = ({
                         <Button
                           size="small"
                           type="link"
-                          icon={<EditOutlined />}
                           onClick={() => handleOpenEditRow(r)}
                         >
                           修正
@@ -1372,7 +1118,7 @@ export const ImportWizardModal: React.FC<ImportWizardModalProps> = ({
                           checked={Boolean(r.manualSkipped)}
                           onChange={(e) => handleToggleSkipRow(r.id, e.target.checked)}
                         >
-                          <span className="text-xs">跳过</span>
+                          <span className="text-xs whitespace-nowrap">跳过</span>
                         </Checkbox>
                       </Space>
                     ),
@@ -1385,28 +1131,22 @@ export const ImportWizardModal: React.FC<ImportWizardModalProps> = ({
         {/* ==================== Step 4: 正式导入 ==================== */}
         {step === 3 && targetModel && targetEntity && (
           <div className="flex flex-col gap-3">
-            <Alert
-              type={summary.errorCount > 0 ? 'warning' : 'success'}
-              showIcon
-              icon={summary.errorCount > 0 ? <WarningOutlined /> : <SafetyCertificateOutlined />}
-              message={
-                summary.errorCount > 0
-                  ? `批次 ${batchId} 仍有 ${summary.errorCount} 条阻断异常行；在「跳过错误行」策略下将入库其余 ${actionableRows.length} 条记录，批次状态记为「部分入库」`
-                  : `批次 ${batchId} 全部可导入行已通过业务规则预校验，确认后将正式写入目标主数据表 ${targetEntity.tableName}`
-              }
-            />
+            {(!actionableRows.length || summary.errorCount > 0) && (
+              <Alert type="warning" showIcon message={strictBlocked
+                ? `严格模式下不能入库，请先处理 ${summary.errorCount} 条错误。`
+                : !actionableRows.length ? '没有可入库的记录。'
+                : `将跳过 ${summary.errorCount} 条错误记录，保留在暂存表中供修正。`} />
+            )}
 
-            <Descriptions size="small" bordered column={3}>
-              <Descriptions.Item label="任务 batch_id">
+            <Descriptions size="small" bordered column={2}>
+              <Descriptions.Item label="批次编号">
                 <span className="font-mono font-semibold">{batchId}</span>
               </Descriptions.Item>
               <Descriptions.Item label="导入方式">
-                <Tag color={importMethod === 'FILE' ? 'blue' : 'purple'}>
-                  {importMethod === 'FILE' ? '附件导入 (Excel/CSV)' : 'ETL 导入 (stg_*)'}
-                </Tag>
+                {importMethod === 'FILE' ? '附件（Excel / CSV）' : 'ETL'}
               </Descriptions.Item>
               <Descriptions.Item label="暂存表">
-                <Tag color="cyan">{stgTableName}</Tag>
+                <code>{stgTableName}</code>
               </Descriptions.Item>
               <Descriptions.Item label="目标模型 / 版本">
                 {targetModel.cnName} / {targetVersion?.name}
@@ -1415,74 +1155,15 @@ export const ImportWizardModal: React.FC<ImportWizardModalProps> = ({
                 {targetEntity.cnName} ({targetEntity.tableName})
               </Descriptions.Item>
               <Descriptions.Item label="预计状态">
-                <Tag
-                  color={
-                    BATCH_STATUS_META[
-                      summary.errorCount === 0
-                        ? 'MERGED'
-                        : actionableRows.length > 0
-                          ? 'PARTIAL_MERGED'
-                          : 'HAS_ERRORS'
-                    ].color
-                  }
-                >
-                  {
-                    BATCH_STATUS_META[
-                      summary.errorCount === 0
-                        ? 'MERGED'
-                        : actionableRows.length > 0
-                          ? 'PARTIAL_MERGED'
-                          : 'HAS_ERRORS'
-                    ].label
-                  }
-                </Tag>
+                {strictBlocked || !actionableRows.length ? '无法入库' : BATCH_STATUS_META[summary.errorCount ? 'PARTIAL_MERGED' : 'MERGED'].label}
               </Descriptions.Item>
             </Descriptions>
 
-            <Row gutter={12}>
-              <Col span={6}>
-                <Card size="small">
-                  <Statistic
-                    title="预计新增 (CREATE)"
-                    value={actionableRows.filter((r) => r.resolvedAction === 'CREATE').length}
-                    valueStyle={{ color: '#389e0d' }}
-                  />
-                </Card>
-              </Col>
-              <Col span={6}>
-                <Card size="small">
-                  <Statistic
-                    title="预计修改 (UPDATE)"
-                    value={actionableRows.filter((r) => r.resolvedAction === 'UPDATE').length}
-                    valueStyle={{ color: '#1677ff' }}
-                  />
-                </Card>
-              </Col>
-              <Col span={6}>
-                <Card size="small">
-                  <Statistic
-                    title="预计软删除 (DELETE)"
-                    value={actionableRows.filter((r) => r.resolvedAction === 'SOFT_DELETE').length}
-                    valueStyle={{ color: '#cf1322' }}
-                  />
-                </Card>
-              </Col>
-              <Col span={6}>
-                <Card size="small">
-                  <Statistic
-                    title="跳过 / 幂等忽略"
-                    value={
-                      summary.errorCount +
-                      summary.skippedCount +
-                      actionableRows.filter((r) => r.resolvedAction === 'NOOP_DELETE').length
-                    }
-                    valueStyle={{ color: '#8c8c8c' }}
-                  />
-                </Card>
-              </Col>
-            </Row>
-
-            <Card size="small" title="正式导入执行策略">
+            <div className="text-sm">
+              新增 {planned.createCount}，修改 {planned.updateCount}，软删除 {planned.deleteCount}，
+              跳过 {summary.errorCount + summary.skippedCount + planned.noopDeleteCount}（含幂等跳过 {planned.noopDeleteCount}）
+            </div>
+            <FormSection title="入库策略">
               <div className="flex flex-col gap-3">
                 <div>
                   <div className="text-xs text-gray-500 mb-1.5">异常行处理策略</div>
@@ -1492,11 +1173,10 @@ export const ImportWizardModal: React.FC<ImportWizardModalProps> = ({
                   >
                     <Space direction="vertical">
                       <Radio value="SKIP_ERRORS">
-                        跳过错误行，仅正式导入「校验通过」与「通过(含告警)」行（推荐，异常行保留在{' '}
-                        <code>{stgTableName}</code> 供后续修正重导）
+                        跳过错误行，导入通过和含告警的记录
                       </Radio>
                       <Radio value="STRICT">
-                        严格模式：存在任意 <code>ERROR</code> 阻断行时禁止整个批次入库
+                        严格模式：存在错误时整批不入库
                       </Radio>
                     </Space>
                   </Radio.Group>
@@ -1504,22 +1184,23 @@ export const ImportWizardModal: React.FC<ImportWizardModalProps> = ({
                 <Divider className="my-1" />
                 <div className="flex items-center justify-between">
                   <div>
-                    <div className="text-sm font-medium">应用规则引擎模式 D 自动清洗值</div>
+                    <div className="text-sm font-medium">应用自动清洗结果</div>
                     <div className="text-xs text-gray-500">
                       开启后，入库时采用已执行去空格、转大写及默认值补齐后的清洗结果
                     </div>
                   </div>
-                  <Switch checked={applyAutoFill} onChange={setApplyAutoFill} />
+                  <Switch className="mdm-status-switch" checked={applyAutoFill} onChange={setApplyAutoFill} />
                 </div>
               </div>
-            </Card>
+            </FormSection>
           </div>
         )}
       </Modal>
 
       {/* 在线修正单行暂存记录弹窗 */}
       <Modal
-        title={`在线修正暂存行 #${editingRow?.rowNo ?? ''} (${stgTableName})`}
+        className="mdm-form-modal"
+        title={`修正第 ${editingRow?.rowNo} 行`}
         open={Boolean(editingRow)}
         onCancel={() => setEditingRow(null)}
         onOk={handleSaveEditRow}

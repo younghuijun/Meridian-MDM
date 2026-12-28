@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Button, Form, Input, Modal, Select, Space, Switch, Tag, message } from 'antd';
-import { ApiOutlined, CheckCircleOutlined, CloudServerOutlined } from '@ant-design/icons';
+import { ApiOutlined, CheckCircleOutlined } from '@ant-design/icons';
 import type { MqBrokerType, MqConnector } from '../../types';
 import { MQ_BROKER_META } from '../../utils/subscriptionEngine';
 
@@ -64,7 +64,7 @@ export const MqConnectorModal: React.FC<MqConnectorModalProps> = ({
     setTimeout(() => {
       setTesting(false);
       setTestResult('OK');
-      message.success(`${MQ_BROKER_META[brokerType].label} Broker 连通性测试通过（延迟 16 ms）`);
+      message.success(`${MQ_BROKER_META[brokerType].label} Broker 模拟测试通过`);
     }, 450);
   };
 
@@ -98,14 +98,8 @@ export const MqConnectorModal: React.FC<MqConnectorModalProps> = ({
       onOk={handleOk}
       width={660}
       destroyOnClose
-      title={
-        <Space size={6}>
-          <CloudServerOutlined className="text-purple-600" />
-          <span>
-            {editingConnector ? `编辑 MQ 连接器：${editingConnector.name}` : '新建 MQ 连接器'}
-          </span>
-        </Space>
-      }
+      className="mdm-form-modal"
+      title={editingConnector ? `编辑 MQ 连接器：${editingConnector.name}` : '新建 MQ 连接器'}
       okText={editingConnector ? '保存连接器' : '创建连接器'}
     >
       <Form form={form} layout="vertical" size="small">
@@ -138,7 +132,7 @@ export const MqConnectorModal: React.FC<MqConnectorModalProps> = ({
             valuePropName="checked"
             className="col-span-2 mb-2.5"
           >
-            <Switch checkedChildren="启用" unCheckedChildren="禁用" />
+            <Switch className="mdm-status-switch" checkedChildren="启用" unCheckedChildren="禁用" />
           </Form.Item>
         </div>
 
@@ -222,20 +216,20 @@ export const MqConnectorModal: React.FC<MqConnectorModalProps> = ({
               loading={testing}
               onClick={handleTestConnection}
             >
-              测试连接
+              模拟连接测试
             </Button>
             {testResult === 'OK' && (
               <Tag icon={<CheckCircleOutlined />} color="success" className="m-0">
-                最近测试连通正常
+                上次模拟通过
               </Tag>
             )}
             {testResult === 'FAIL' && (
               <Tag color="error" className="m-0">
-                最近测试连接失败
+                上次模拟失败
               </Tag>
             )}
           </Space>
-          <span className="text-[11px] text-gray-400">支持被多个订阅服务复用</span>
+          <span className="text-xs text-gray-500">仅模拟测试，不连接外部服务。请勿填写真实密钥。</span>
         </div>
       </Form>
     </Modal>

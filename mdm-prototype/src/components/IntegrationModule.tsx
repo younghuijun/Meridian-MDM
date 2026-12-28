@@ -1,16 +1,12 @@
+import { confirmRemoval, MoreActions } from './WorkControls';
 import React, { useMemo, useState } from 'react';
 import {
-  Badge,
   Button,
-  Card,
-  Col,
   Input,
   Popconfirm,
-  Row,
   Segmented,
   Select,
   Space,
-  Statistic,
   Switch,
   Table,
   Tabs,
@@ -26,17 +22,11 @@ import {
   CloudServerOutlined,
   CloudUploadOutlined,
   CopyOutlined,
-  DatabaseOutlined,
-  DeleteOutlined,
-  EditOutlined,
   EyeOutlined,
-  FileExcelOutlined,
   KeyOutlined,
-  PlayCircleOutlined,
   PlusOutlined,
   ReloadOutlined,
   SearchOutlined,
-  TableOutlined,
 } from '@ant-design/icons';
 import {
   INITIAL_API_KEYS,
@@ -59,7 +49,6 @@ import type {
   MqConnector,
   PushTarget,
   SubscriptionApiKey,
-  SubscriptionObjectType,
   SubscriptionView,
   TransactionRecord,
   VersionFlag,
@@ -156,11 +145,11 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
   const [subStatusFilter, setSubStatusFilter] = useState<string>('ALL');
   const [subKeyword, setSubKeyword] = useState<string>('');
 
-  // 订阅设计器抽屉、数据预览/沙箱抽屉、API Key 弹窗
+  // 订阅设计器抽屉、审计/调试抽屉、API Key 弹窗
   const [designerOpen, setDesignerOpen] = useState(false);
   const [editingSub, setEditingSub] = useState<SubscriptionView | null>(null);
   const [previewSubId, setPreviewSubId] = useState<string | null>(null);
-  const [previewDefaultTab, setPreviewDefaultTab] = useState<'preview' | 'sandbox'>('preview');
+  const [previewDefaultTab, setPreviewDefaultTab] = useState<'audit' | 'sandbox'>('audit');
   const [apiKeyModalOpen, setApiKeyModalOpen] = useState(false);
   const [editingApiKey, setEditingApiKey] = useState<SubscriptionApiKey | null>(null);
   const [mqModalOpen, setMqModalOpen] = useState(false);
@@ -198,7 +187,7 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
       )
     );
     if (ok) {
-      message.success(`${target.name} 连通性测试通过（延迟 15 ms）`);
+      message.success(`${target.name} 模拟测试通过，未连接外部服务`);
     } else {
       message.warning(`${target.name} 当前处于禁用状态，请先启用后再测试`);
     }
@@ -218,7 +207,8 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
     const kw = keyword.trim().toLowerCase();
     return batches.filter((b) => {
       if (methodFilter !== 'ALL' && b.importMethod !== methodFilter) return false;
-      if (statusFilter !== 'ALL' && b.status !== statusFilter) return false;
+      if (statusFilter === 'NEEDS_ATTENTION' && !['HAS_ERRORS', 'PARTIAL_MERGED'].includes(b.status)) return false;
+      if (statusFilter !== 'ALL' && statusFilter !== 'NEEDS_ATTENTION' && b.status !== statusFilter) return false;
       if (entityFilter !== 'ALL' && `${b.modelKey}.${b.targetEntity}` !== entityFilter) return false;
       if (kw) {
         const hay = `${b.batchNo} ${b.stagingTableName} ${b.targetEntity} ${b.sourceSystem} ${b.fileName || ''}`.toLowerCase();
@@ -228,20 +218,19 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
     });
   }, [batches, methodFilter, statusFilter, entityFilter, keyword]);
 
-  const kpi = useMemo(() => {
-    const total = batches.length;
-    const fileCount = batches.filter((b) => b.importMethod === 'FILE').length;
-    const etlCount = batches.filter((b) => b.importMethod === 'ETL').length;
-    const errorBatches = batches.filter((b) => b.status === 'HAS_ERRORS' || b.status === 'PARTIAL_MERGED').length;
-    const mergedBatches = batches.filter((b) => b.status === 'MERGED').length;
-    return { total, fileCount, etlCount, errorBatches, mergedBatches };
-  }, [batches]);
+  const importSourceCounts = useMemo(() => ({
+    file: batches.filter((batch) => batch.importMethod === 'FILE').length,
+    etl: batches.filter((batch) => batch.importMethod === 'ETL').length,
+  }), [batches]);
 
   const activeDrawerBatch = useMemo(
     () => batches.find((b) => b.id === drawerBatchId) || null,
     [batches, drawerBatchId]
   );
 
+  const canWriteBatch = (batch: ImportBatch) =>
+    versions.some((v) => v.modelKey === batch.modelKey && v.id === batch.versionId && v.status === 'Open') &&
+    !!resolvedModels[batch.modelKey]?.entities.some((e) => e.key === batch.targetEntity);
   const handleCommitBatch = (payload: {
     batch: ImportBatch;
     updatedRecords?: MemberRecord[];
@@ -249,6 +238,10 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
     claimedEtlBatchId?: string;
   }) => {
     const { batch, updatedRecords, newTransactions, claimedEtlBatchId } = payload;
+    if (!canWriteBatch(batch)) {
+      message.warning('批次目标不存在或版本只读，不能修改。');
+      return;
+    }
     const exists = batches.some((b) => b.id === batch.id);
     const nextBatches = exists
       ? batches.map((b) => (b.id === batch.id ? batch : b))
@@ -292,16 +285,6 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
       return true;
     });
   }, [normalizedSubscriptions, subModelFilter, subObjectFilter, subStatusFilter, subKeyword, resolvedModels, collections]);
-
-  const subKpi = useMemo(() => {
-    const total = normalizedSubscriptions.length;
-    const activeCount = normalizedSubscriptions.filter((s) => s.status === 'Active').length;
-    const entityCount = normalizedSubscriptions.filter((s) => s.objectType === 'ENTITY').length;
-    const hierarchyCount = normalizedSubscriptions.filter((s) => s.objectType === 'HIERARCHY').length;
-    const collectionCount = normalizedSubscriptions.filter((s) => s.objectType === 'COLLECTION').length;
-    const activeKeysCount = apiKeys.filter((k) => k.status === 'Active').length;
-    return { total, activeCount, entityCount, hierarchyCount, collectionCount, activeKeysCount };
-  }, [normalizedSubscriptions, apiKeys]);
 
   const activePreviewSub = useMemo(
     () => normalizedSubscriptions.find((s) => s.id === previewSubId) || null,
@@ -436,51 +419,23 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
             icon: <CloudUploadOutlined />,
             children: (
               <div className="flex flex-col gap-3">
-                {/* 顶部概览 KPI */}
-                <Row gutter={12}>
-                  <Col span={5}>
-                    <Card size="small" bodyStyle={{ padding: '10px 14px' }}>
-                      <Statistic title="导入批次总数" value={kpi.total} valueStyle={{ fontSize: 20 }} />
-                    </Card>
-                  </Col>
-                  <Col span={5}>
-                    <Card size="small" bodyStyle={{ padding: '10px 14px' }}>
-                      <Statistic
-                        title="附件 / ETL 分布"
-                        value={`${kpi.fileCount} / ${kpi.etlCount}`}
-                        valueStyle={{ fontSize: 20, color: '#1677ff' }}
-                      />
-                    </Card>
-                  </Col>
-                  <Col span={5}>
-                    <Card size="small" bodyStyle={{ padding: '10px 14px' }}>
-                      <Statistic
-                        title="已完成入库"
-                        value={kpi.mergedBatches}
-                        valueStyle={{ fontSize: 20, color: '#389e0d' }}
-                      />
-                    </Card>
-                  </Col>
-                  <Col span={5}>
-                    <Card size="small" bodyStyle={{ padding: '10px 14px' }}>
-                      <Statistic
-                        title="待处理 / 存在异常"
-                        value={kpi.errorBatches}
-                        valueStyle={{ fontSize: 20, color: kpi.errorBatches > 0 ? '#cf1322' : '#9ca3af' }}
-                      />
-                    </Card>
-                  </Col>
-                  <Col span={4}>
-                    <Card size="small" bodyStyle={{ padding: '10px 14px' }}>
-                      <Statistic
-                        title="ETL 待认领池"
-                        value={etlPool.length}
-                        suffix="批"
-                        valueStyle={{ fontSize: 20, color: '#722ed1' }}
-                      />
-                    </Card>
-                  </Col>
-                </Row>
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-200 pb-2">
+                  <Segmented
+                    size="small"
+                    value={statusFilter}
+                    onChange={(value) => setStatusFilter(String(value))}
+                    options={[
+                      { label: `全部 ${batches.length}`, value: 'ALL' },
+                      { label: `待检查 ${batches.filter((batch) => batch.status === 'STAGED').length}`, value: 'STAGED' },
+                      { label: `待入库 ${batches.filter((batch) => batch.status === 'VALIDATED').length}`, value: 'VALIDATED' },
+                      { label: `需处理 ${batches.filter((batch) => batch.status === 'HAS_ERRORS' || batch.status === 'PARTIAL_MERGED').length}`, value: 'NEEDS_ATTENTION' },
+                      { label: `已入库 ${batches.filter((batch) => batch.status === 'MERGED').length}`, value: 'MERGED' },
+                    ]}
+                  />
+                  <Text type="secondary" className="text-xs">
+                    附件 {importSourceCounts.file} · ETL {importSourceCounts.etl} · 待认领 {etlPool.length}
+                  </Text>
+                </div>
 
                 {/* 筛选栏与新建按钮 */}
                 <div className="flex justify-between items-center flex-wrap gap-2">
@@ -489,7 +444,7 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
                       size="small"
                       allowClear
                       prefix={<SearchOutlined className="text-gray-400" />}
-                      placeholder="搜索 batch_id / stg_* 表名 / 文件名"
+                      placeholder="搜索批次编号、暂存表或文件名"
                       style={{ width: 240 }}
                       value={keyword}
                       onChange={(e) => setKeyword(e.target.value)}
@@ -503,20 +458,6 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
                         { label: '全部导入方式', value: 'ALL' },
                         { label: '附件导入 (Excel)', value: 'FILE' },
                         { label: 'ETL 导入 (stg_*)', value: 'ETL' },
-                      ]}
-                    />
-                    <Select
-                      size="small"
-                      style={{ width: 145 }}
-                      value={statusFilter}
-                      onChange={setStatusFilter}
-                      options={[
-                        { label: '全部批次状态', value: 'ALL' },
-                        { label: '已暂存待检', value: 'STAGED' },
-                        { label: '预检通过待入库', value: 'VALIDATED' },
-                        { label: '存在异常', value: 'HAS_ERRORS' },
-                        { label: '部分入库', value: 'PARTIAL_MERGED' },
-                        { label: '已完成入库', value: 'MERGED' },
                       ]}
                     />
                     <Select
@@ -535,7 +476,7 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
                       setWizardOpen(true);
                     }}
                   >
-                    新建批量导入任务
+                    批量导入
                   </Button>
                 </div>
 
@@ -543,111 +484,44 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
                 <Table<ImportBatch>
                   size="small"
                   rowKey="id"
-                  scroll={{ x: 1220 }}
+                  scroll={{ x: 1120 }}
                   dataSource={filteredBatches}
                   columns={[
                     {
-                      title: 'batch_id',
-                      dataIndex: 'batchNo',
-                      width: 175,
-                      fixed: 'left',
-                      render: (v, r) => (
-                        <div>
-                          <div className="font-mono font-semibold text-blue-700">{v}</div>
-                          {r.fileName && (
-                            <div className="text-[11px] text-gray-400 truncate max-w-[160px]" title={r.fileName}>
-                              {r.fileName}
-                            </div>
-                          )}
-                        </div>
-                      ),
-                    },
-                    {
-                      title: '导入方式',
-                      dataIndex: 'importMethod',
-                      width: 115,
-                      render: (m: ImportBatch['importMethod'], r) => (
-                        <div>
-                          {m === 'FILE' ? (
-                            <Tag icon={<FileExcelOutlined />} color="blue">
-                              附件导入
-                            </Tag>
-                          ) : (
-                            <Tag icon={<DatabaseOutlined />} color="purple">
-                              ETL 导入
-                            </Tag>
-                          )}
-                          <div className="text-[11px] text-gray-400 mt-0.5">{r.sourceSystem}</div>
-                        </div>
-                      ),
-                    },
-                    {
-                      title: '目标模型 / 实体 / 版本',
-                      key: 'target',
-                      width: 195,
+                      title: '批次编号 / 来源', width: 194, fixed: 'left', key: 'batchNo',
                       render: (_, r) => (
                         <div>
-                          <Space size={4}>
-                            <Tag color="geekblue" style={{ marginInlineEnd: 0 }}>
-                              {r.modelKey}
-                            </Tag>
-                            <span className="font-medium">{r.targetEntity}</span>
-                          </Space>
-                          <div className="text-[11px] text-gray-400 mt-0.5">
-                            版本：{r.versionName || 'VERSION_1'}
+                          <div className="font-mono truncate" title={r.batchNo}>{r.batchNo}</div>
+                          <div className="text-xs text-gray-500 truncate" title={r.fileName || r.sourceSystem}>
+                            {r.importMethod === 'FILE' ? '附件' : 'ETL'} · {r.sourceSystem}{r.fileName && ` / ${r.fileName}`}
                           </div>
                         </div>
                       ),
                     },
                     {
-                      title: '暂存表 (stg_*)',
-                      dataIndex: 'stagingTableName',
-                      width: 165,
-                      render: (v) => (
-                        <Tag color="cyan" className="font-mono">
-                          {v}
-                        </Tag>
+                      title: '目标模型 / 实体', key: 'target', width: 186,
+                      render: (_, r) => (
+                        <div>
+                          <div className="truncate" title={`${r.modelKey}.${r.targetEntity}`}>{r.modelKey} / {r.targetEntity}</div>
+                          <div className="text-xs text-gray-500">{r.versionName || r.versionId || '未指定'}{!canWriteBatch(r) && ' · 只读'}</div>
+                        </div>
                       ),
                     },
                     {
-                      title: '操作分布 (增/改/删)',
-                      key: 'ops',
-                      width: 155,
-                      render: (_, r) => (
-                        <Space size={4} wrap>
-                          <Tooltip title="新增 (CREATE)">
-                            <Tag color="green" style={{ marginInlineEnd: 0 }}>
-                              +{r.createCount ?? 0}
-                            </Tag>
-                          </Tooltip>
-                          <Tooltip title="修改 (UPDATE)">
-                            <Tag color="blue" style={{ marginInlineEnd: 0 }}>
-                              ~{r.updateCount ?? 0}
-                            </Tag>
-                          </Tooltip>
-                          <Tooltip title="软删除 (SOFT_DELETE)">
-                            <Tag color="volcano" style={{ marginInlineEnd: 0 }}>
-                              -{r.deleteCount ?? 0}
-                            </Tag>
-                          </Tooltip>
-                        </Space>
-                      ),
+                      title: '暂存表', dataIndex: 'stagingTableName', width: 156,
+                      render: (v) => <div className="font-mono text-xs truncate" title={v}>{v}</div>,
                     },
                     {
-                      title: '预检统计 (总/通/警/错)',
-                      key: 'stats',
-                      width: 165,
+                      title: '预检统计 / 增改删', key: 'stats', width: 205,
                       render: (_, r) => (
-                        <Space size={6} className="text-xs">
-                          <span>总 {r.totalCount}</span>
-                          <span className="text-green-600 font-medium">通 {r.successCount}</span>
-                          {(r.warningCount ?? 0) > 0 && (
-                            <span className="text-amber-600">警 {r.warningCount}</span>
-                          )}
-                          <span className={r.errorCount > 0 ? 'text-red-600 font-semibold' : 'text-gray-400'}>
-                            错 {r.errorCount}
-                          </span>
-                        </Space>
+                        <div className="text-xs">
+                          <Space size={6} wrap>
+                            <span>总 {r.totalCount}</span><span>通过 {r.successCount}</span>
+                            {!!r.warningCount && <span className="text-amber-700">告警 {r.warningCount}</span>}
+                            <span className={r.errorCount ? 'text-red-700' : 'text-gray-500'}>错误 {r.errorCount}</span>
+                          </Space>
+                          <div className="text-gray-500">新增 {r.createCount ?? 0}，修改 {r.updateCount ?? 0}，软删除 {r.deleteCount ?? 0}</div>
+                        </div>
                       ),
                     },
                     {
@@ -673,38 +547,17 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
                     {
                       title: '操作',
                       key: 'op',
-                      width: 205,
+                      width: 104,
                       fixed: 'right',
                       render: (_, r) => (
                         <Space size={2}>
-                          <Button
-                            size="small"
-                            type="link"
-                            icon={<TableOutlined />}
-                            onClick={() => setDrawerBatchId(r.id)}
-                          >
-                            暂存表
-                          </Button>
-                          {r.status !== 'MERGED' && r.stagingRows && r.stagingRows.length > 0 && (
-                            <Button
-                              size="small"
-                              type="link"
-                              icon={<PlayCircleOutlined />}
-                              onClick={() => {
-                                setResumeBatch(r);
-                                setWizardOpen(true);
-                              }}
-                            >
-                              继续处理
-                            </Button>
-                          )}
-                          <Popconfirm
-                            title={`确认清理暂存批次 ${r.batchNo}？`}
-                            description="仅删除批次记录与暂存行，不影响已入库的主数据"
-                            onConfirm={() => handleDeleteBatch(r.id)}
-                          >
-                            <Button size="small" type="link" danger icon={<DeleteOutlined />} />
-                          </Popconfirm>
+                          <Button size="small" type="link" onClick={() => setDrawerBatchId(r.id)}>暂存表</Button>
+                          <MoreActions items={[
+                            { key: 'resume', label: '继续处理', disabled: !canWriteBatch(r) || r.status === 'MERGED' || !r.stagingRows?.length,
+                              onClick: () => { setResumeBatch(r); setWizardOpen(true); } },
+                            { key: 'remove', label: '清理批次', danger: true, disabled: !canWriteBatch(r),
+                              onClick: () => confirmRemoval(`清理暂存批次 ${r.batchNo}？`, '仅删除批次记录与暂存行，不影响已入库的主数据。', () => handleDeleteBatch(r.id)) },
+                          ]} />
                         </Space>
                       ),
                     },
@@ -719,75 +572,14 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
             icon: <ApiOutlined />,
             children: (
               <div className="flex flex-col gap-3">
-                {/* KPI 概览卡片 */}
-                <Row gutter={12}>
-                  <Col span={5}>
-                    <Card size="small" className="bg-slate-50/70">
-                      <Statistic
-                        title={<span className="text-xs text-gray-500">数据订阅服务总数</span>}
-                        value={subKpi.total}
-                        suffix={<span className="text-xs text-gray-400">个</span>}
-                        valueStyle={{ fontSize: 20, fontWeight: 700 }}
-                      />
-                    </Card>
-                  </Col>
-                  <Col span={5}>
-                    <Card size="small" className="bg-green-50/40">
-                      <Statistic
-                        title={<span className="text-xs text-gray-500">运行中 / 已停用</span>}
-                        value={subKpi.activeCount}
-                        valueStyle={{ fontSize: 20, fontWeight: 700, color: '#16a34a' }}
-                        suffix={
-                          <span className="text-xs text-gray-400">
-                            / {subKpi.total - subKpi.activeCount} 禁用
-                          </span>
-                        }
-                      />
-                    </Card>
-                  </Col>
-                  <Col span={6}>
-                    <Card size="small">
-                      <div className="text-xs text-gray-500 mb-1.5">多对象订阅分布</div>
-                      <Space size={6} wrap>
-                        <Tag color="blue" className="m-0">
-                          实体成员 {subKpi.entityCount}
-                        </Tag>
-                        <Tag color="purple" className="m-0">
-                          层级视图 {subKpi.hierarchyCount}
-                        </Tag>
-                        <Tag color="cyan" className="m-0">
-                          集合视图 {subKpi.collectionCount}
-                        </Tag>
-                      </Space>
-                    </Card>
-                  </Col>
-                  <Col span={4}>
-                    <Card size="small" className="bg-blue-50/40">
-                      <Statistic
-                        title={<span className="text-xs text-gray-500">有效 API Key</span>}
-                        value={subKpi.activeKeysCount}
-                        valueStyle={{ fontSize: 20, fontWeight: 700, color: '#2563eb' }}
-                        suffix={<span className="text-xs text-gray-400">/ {apiKeys.length}</span>}
-                      />
-                    </Card>
-                  </Col>
-                  <Col span={4}>
-                    <Card size="small" className="bg-gray-50/70">
-                      <div className="text-xs text-gray-500 mb-1.5">协议支持矩阵</div>
-                      <Space size={4} wrap>
-                        <Tag color="success" className="m-0 text-[11px]">
-                          Web API
-                        </Tag>
-                        <Tag color="purple" className="m-0 text-[11px]">
-                          MQ ({mqConnectors.filter((c) => c.status === 'Active').length} 集群)
-                        </Tag>
-                        <Tooltip title="ETL 数据库只读视图本期暂时搁置，后续版本支持">
-                          <Tag className="m-0 text-[10px] text-gray-400">DB View 暂缓</Tag>
-                        </Tooltip>
-                      </Space>
-                    </Card>
-                  </Col>
-                </Row>
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-200 pb-2">
+                  <Text type="secondary" className="text-xs">
+                    {normalizedSubscriptions.length} 个订阅 · {normalizedSubscriptions.filter((subscription) => subscription.status === 'Active').length} 个运行中
+                  </Text>
+                  <Tooltip title="当前支持 Web API 和 MQ；数据库只读视图暂未提供。">
+                    <Text type="secondary" className="cursor-help text-xs">分发方式说明</Text>
+                  </Tooltip>
+                </div>
 
                 {/* Segmented 三子视图切换与主操作栏 */}
                 <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 p-2.5 rounded border border-slate-100">
@@ -931,20 +723,20 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
                               <a
                                 className="font-semibold text-xs"
                                 onClick={() => {
-                                  setPreviewDefaultTab('preview');
+                                  setPreviewDefaultTab('audit');
                                   setPreviewSubId(r.id);
                                 }}
                               >
                                 {r.name}
                               </a>
-                              <div className="text-[11px] font-mono text-gray-500 mt-0.5">
+                              <div className="text-xs font-mono text-gray-500 mt-0.5">
                                 {r.viewCode}
                               </div>
                             </div>
                           ),
                         },
                         {
-                          title: '订阅数据源（模型 / 版本 / 对象 / 格式）',
+                          title: '数据对象',
                           key: 'sourceConfig',
                           width: 340,
                           render: (_, r) => {
@@ -958,19 +750,14 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
                             );
                             return (
                               <div className="leading-tight">
-                                <div className="flex items-center flex-wrap gap-1">
-                                  <Tag color="geekblue" className="m-0 text-[11px]">
-                                    {r.modelKey}
-                                  </Tag>
-                                  <span className="text-[11px] text-gray-500">{bindLabel}</span>
-                                  <span className="text-gray-300">|</span>
-                                  <Tag color={objMeta.badgeColor} className="m-0 text-[11px]">
-                                    {objMeta.label}
-                                  </Tag>
+                                <div className="flex flex-wrap items-center gap-x-1.5 text-xs text-gray-600">
+                                  <span className="font-medium text-gray-800">{r.modelKey}</span>
+                                  <span className="text-gray-300">·</span>
+                                  <span>{bindLabel}</span>
+                                  <span className="text-gray-300">·</span>
+                                  <span>{objMeta.label}</span>
                                   <Tooltip title={fmtMeta.enName}>
-                                    <Tag color={fmtMeta.tagColor} className="m-0 text-[11px]">
-                                      {fmtMeta.cnName}
-                                    </Tag>
+                                    <span className="cursor-help">· {fmtMeta.cnName}</span>
                                   </Tooltip>
                                 </div>
                                 <div
@@ -984,7 +771,7 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
                           },
                         },
                         {
-                          title: '分发协议与 API Key 授权',
+                          title: '分发与授权',
                           key: 'auth',
                           width: 190,
                           render: (_, r) => {
@@ -998,38 +785,27 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
                             const mqConn = mqConnectors.find((c) => c.id === r.mqConfig?.connectorId);
                             return (
                               <div className="leading-tight">
-                                <Space size={4} wrap>
-                                  <Tag color="blue" className="m-0 text-[11px]">
-                                    Web API
-                                  </Tag>
+                                <div className="flex flex-wrap items-center gap-x-2 text-xs">
+                                  <span className="text-gray-600">Web API</span>
                                   {hasMq && (
                                     <Tooltip
                                       title={`MQ 推送：${mqConn?.name || '默认集群'} · Topic: ${r.mqConfig?.topic || `mdm.sub.${r.viewCode}`}`}
                                     >
-                                      <Tag color="purple" className="m-0 text-[11px]">
-                                        MQ
-                                      </Tag>
+                                      <span className="cursor-help text-gray-600">MQ</span>
                                     </Tooltip>
                                   )}
                                   {activeBoundCount > 0 ? (
-                                    <Tooltip
-                                      title={`已授权凭证：${boundKeys.map((k) => k.name).join('、')}`}
-                                    >
-                                      <Tag color="success" className="m-0 text-[11px] cursor-pointer">
-                                        <KeyOutlined className="mr-0.5" />
-                                        {activeBoundCount} 个有效 Key
-                                      </Tag>
+                                    <Tooltip title={`已授权凭证：${boundKeys.map((k) => k.name).join('、')}`}>
+                                      <span className="cursor-help text-green-700">Key {activeBoundCount}</span>
                                     </Tooltip>
                                   ) : (
                                     <Tooltip title="未绑定有效 API Key，外部 Web API 调用将被拒绝">
-                                      <Tag color="warning" className="m-0 text-[11px]">
-                                        未授权 Key
-                                      </Tag>
+                                      <span className="cursor-help text-amber-700">未授权</span>
                                     </Tooltip>
                                   )}
-                                </Space>
+                                </div>
                                 {r.maskedFields && r.maskedFields.length > 0 && (
-                                  <div className="text-[11px] text-pink-600 mt-0.5">
+                                  <div className="text-xs text-gray-500 mt-0.5 break-all">
                                     脱敏: {r.maskedFields.join(', ')}
                                   </div>
                                 )}
@@ -1045,6 +821,7 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
                           render: (_, r) => (
                             <Switch
                               size="small"
+                              className="mdm-status-switch"
                               checked={r.status === 'Active'}
                               checkedChildren="启用"
                               unCheckedChildren="禁用"
@@ -1061,59 +838,27 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
                         {
                           title: '操作',
                           key: 'actions',
-                          width: 210,
+                          width: 112,
                           fixed: 'right',
                           render: (_, r) => (
                             <Space size={2}>
                               <Button
                                 size="small"
                                 type="link"
-                                className="px-1.5"
+                                className="px-0"
                                 icon={<EyeOutlined />}
                                 onClick={() => {
-                                  setPreviewDefaultTab('preview');
+                                  setPreviewDefaultTab('audit');
                                   setPreviewSubId(r.id);
                                 }}
-                              >
-                                预览
-                              </Button>
-                              <Button
-                                size="small"
-                                type="link"
-                                className="px-1.5"
-                                icon={<ApiOutlined />}
-                                onClick={() => {
-                                  setPreviewDefaultTab('sandbox');
-                                  setPreviewSubId(r.id);
-                                }}
-                              >
-                                API 调试
-                              </Button>
-                              <Button
-                                size="small"
-                                type="link"
-                                className="px-1.5"
-                                icon={<EditOutlined />}
-                                onClick={() => {
-                                  setEditingSub(r);
-                                  setDesignerOpen(true);
-                                }}
-                              >
-                                修改
-                              </Button>
-                              <Popconfirm
-                                title={`确认删除订阅服务「${r.name}」？`}
-                                description="删除后关联的 API Key 授权绑定将同步解除。"
-                                onConfirm={() => handleDeleteSubscription(r)}
-                              >
-                                <Button
-                                  size="small"
-                                  type="link"
-                                  danger
-                                  className="px-1"
-                                  icon={<DeleteOutlined />}
-                                />
-                              </Popconfirm>
+                              >审计</Button>
+                              <MoreActions label={`更多操作：${r.name}`} items={[
+                                { key: 'debug', label: 'API 调试', onClick: () => { setPreviewDefaultTab('sandbox'); setPreviewSubId(r.id); } },
+                                { key: 'edit', label: '修改', onClick: () => { setEditingSub(r); setDesignerOpen(true); } },
+                                { type: 'divider' },
+                                { key: 'delete', label: '删除', danger: true, onClick: () => confirmRemoval('删除订阅',
+                                  `删除“${r.name}”后，关联的 API Key 授权也会解除。`, () => handleDeleteSubscription(r)) },
+                              ]} />
                             </Space>
                           ),
                         },
@@ -1137,7 +882,7 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
                           <div className="leading-tight">
                             <div className="font-semibold text-xs">{r.name}</div>
                             {r.consumerSystem && (
-                              <div className="text-[11px] text-gray-400 mt-0.5">
+                              <div className="text-xs text-gray-400 mt-0.5">
                                 {r.consumerSystem}
                               </div>
                             )}
@@ -1145,16 +890,12 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
                         ),
                       },
                       {
-                        title: 'API Key (前缀索引 + SHA-256 哈希保护)',
+                        title: 'API Key（模拟凭证）',
                         key: 'apiKey',
                         width: 285,
                         render: (_, r) => (
                           <Space size={6}>
-                            <Tooltip title={`仅持久化前缀 ${r.keyPrefix} 与 SHA-256 摘要，防数据库凭证泄漏`}>
-                              <code className="text-xs bg-slate-100 px-1.5 py-0.5 rounded">
-                                {maskApiKeyDisplay(r.apiKey)}
-                              </code>
-                            </Tooltip>
+                            <code className="text-xs">{maskApiKeyDisplay(r.apiKey)}</code>
                             <Tooltip title="复制完整 API Key">
                               <Button
                                 size="small"
@@ -1167,7 +908,7 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
                               />
                             </Tooltip>
                             <Popconfirm
-                              title="确认重置此 API Key 密钥？"
+                              title="重置此密钥？"
                               description="重置后原密钥立即失效，下游系统需更新请求头配置。"
                               onConfirm={() => handleRotateApiKey(r)}
                             >
@@ -1192,17 +933,14 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
                           return (
                             <Space size={[4, 4]} wrap>
                               {boundList.map((s) => (
-                                <Tag
-                                  key={s.id}
-                                  color={s.status === 'Active' ? 'blue' : 'default'}
-                                  className="m-0 text-[11px] cursor-pointer"
+                                <button key={s.id} type="button" className="mdm-inline-action text-xs"
                                   onClick={() => {
                                     setPreviewDefaultTab('sandbox');
                                     setPreviewSubId(s.id);
                                   }}
                                 >
-                                  {s.name}
-                                </Tag>
+                                  {s.name}{s.status !== 'Active' && '（已禁用）'}
+                                  </button>
                               ))}
                             </Space>
                           );
@@ -1221,7 +959,7 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
                         width: 90,
                         align: 'center',
                         render: (_, r) => (
-                          <Switch
+                          <Switch className="mdm-status-switch"
                             size="small"
                             checked={r.status === 'Active'}
                             checkedChildren="启用"
@@ -1239,35 +977,15 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
                       {
                         title: '操作',
                         key: 'op',
-                        width: 145,
+                        width: 116,
                         fixed: 'right',
                         render: (_, r) => (
-                          <Space size={4}>
-                            <Button
-                              size="small"
-                              type="link"
-                              className="px-1.5"
-                              icon={<EditOutlined />}
-                              onClick={() => {
-                                setEditingApiKey(r);
-                                setApiKeyModalOpen(true);
-                              }}
-                            >
-                              授权/编辑
-                            </Button>
-                            <Popconfirm
-                              title={`确认删除 API Key「${r.name}」？`}
-                              description="删除后使用该凭证的下游 Web API 请求将立即返回 401。"
-                              onConfirm={() => handleDeleteApiKey(r)}
-                            >
-                              <Button
-                                size="small"
-                                type="link"
-                                danger
-                                className="px-1"
-                                icon={<DeleteOutlined />}
-                              />
-                            </Popconfirm>
+                          <Space size={2}>
+                            <Button type="link" size="small" onClick={() => { setEditingApiKey(r); setApiKeyModalOpen(true); }}>授权</Button>
+                            <MoreActions items={[
+                              { key: 'delete', label: '删除凭证', danger: true, onClick: () => confirmRemoval(`删除凭证“${r.name}”？`,
+                                '使用该凭证的模拟请求将返回 401。', () => handleDeleteApiKey(r)) },
+                            ]} />
                           </Space>
                         ),
                       },
@@ -1289,11 +1007,9 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
                           <div className="leading-tight">
                             <div className="font-semibold text-xs text-gray-800">{r.name}</div>
                             <Space size={4} className="mt-0.5">
-                              <Tag color={MQ_BROKER_META[r.brokerType].color} className="m-0 text-[10px]">
-                                {MQ_BROKER_META[r.brokerType].label}
-                              </Tag>
+                              <span className="text-xs text-gray-600">{MQ_BROKER_META[r.brokerType].label}</span>
                               {r.vhostOrNamespace && (
-                                <span className="text-[11px] font-mono text-gray-400">
+                                <span className="text-xs font-mono text-gray-400">
                                   {r.vhostOrNamespace}
                                 </span>
                               )}
@@ -1318,9 +1034,9 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
                         width: 130,
                         render: (_, r) => (
                           <div className="leading-tight">
-                            <Tag className="m-0 text-[11px] font-mono">{r.authType}</Tag>
+                            <span className="text-xs font-mono">{r.authType}</span>
                             {r.username && (
-                              <div className="text-[11px] text-gray-400 mt-0.5">{r.username}</div>
+                              <div className="text-xs text-gray-400 mt-0.5">{r.username}</div>
                             )}
                           </div>
                         ),
@@ -1334,7 +1050,7 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
                           const cnt = normalizedSubscriptions.filter(
                             (s) => s.mqConfig?.enabled && s.mqConfig.connectorId === r.id
                           ).length;
-                          return <Tag color={cnt > 0 ? 'purple' : 'default'} className="m-0">{cnt} 个订阅</Tag>;
+                          return `${cnt} 个订阅`;
                         },
                       },
                       {
@@ -1344,18 +1060,18 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
                         render: (_, r) => (
                           <div className="leading-tight">
                             {r.lastTestStatus === 'OK' ? (
-                              <Tag icon={<CheckCircleOutlined />} color="success" className="m-0 text-[11px]">
+                              <Tag icon={<CheckCircleOutlined />} color="success" className="m-0 text-xs">
                                 连通正常
                               </Tag>
                             ) : r.lastTestStatus === 'FAIL' ? (
-                              <Tag icon={<CloseCircleOutlined />} color="error" className="m-0 text-[11px]">
+                              <Tag icon={<CloseCircleOutlined />} color="error" className="m-0 text-xs">
                                 连接异常
                               </Tag>
                             ) : (
-                              <Tag className="m-0 text-[11px]">未测试</Tag>
+                              <Tag className="m-0 text-xs">未测试</Tag>
                             )}
                             {r.lastTestAt && (
-                              <div className="text-[10px] text-gray-400 mt-0.5">{r.lastTestAt}</div>
+                              <div className="text-xs text-gray-400 mt-0.5">{r.lastTestAt}</div>
                             )}
                           </div>
                         ),
@@ -1366,7 +1082,7 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
                         width: 86,
                         align: 'center',
                         render: (_, r) => (
-                          <Switch
+                          <Switch className="mdm-status-switch"
                             size="small"
                             checked={r.status === 'Active'}
                             checkedChildren="启用"
@@ -1378,43 +1094,16 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
                       {
                         title: '操作',
                         key: 'ops',
-                        width: 190,
+                        width: 108,
                         fixed: 'right',
                         render: (_, r) => (
-                          <Space size={4}>
-                            <Button
-                              size="small"
-                              type="link"
-                              className="px-1"
-                              icon={<ApiOutlined />}
-                              onClick={() => handleTestMqConnector(r)}
-                            >
-                              测试
-                            </Button>
-                            <Button
-                              size="small"
-                              type="link"
-                              className="px-1"
-                              icon={<EditOutlined />}
-                              onClick={() => {
-                                setEditingMqConnector(r);
-                                setMqModalOpen(true);
-                              }}
-                            >
-                              编辑
-                            </Button>
-                            <Popconfirm
-                              title={`确认删除 MQ 连接器「${r.name}」？`}
-                              onConfirm={() => handleDeleteMqConnector(r)}
-                            >
-                              <Button
-                                size="small"
-                                type="link"
-                                danger
-                                className="px-1"
-                                icon={<DeleteOutlined />}
-                              />
-                            </Popconfirm>
+                          <Space size={2}>
+                            <Button type="link" size="small" onClick={() => { setEditingMqConnector(r); setMqModalOpen(true); }}>编辑</Button>
+                            <MoreActions items={[
+                              { key: 'test', label: '模拟连接测试', onClick: () => handleTestMqConnector(r) },
+                              { key: 'delete', label: '删除连接器', danger: true, onClick: () => confirmRemoval(`删除连接器“${r.name}”？`,
+                                '使用该连接器的订阅将无法投递，请先检查关联订阅。', () => handleDeleteMqConnector(r)) },
+                            ]} />
                           </Space>
                         ),
                       },
@@ -1451,6 +1140,7 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
       <StagingDetailDrawer
         open={Boolean(activeDrawerBatch)}
         batch={activeDrawerBatch}
+        readOnly={!activeDrawerBatch || !canWriteBatch(activeDrawerBatch)}
         onClose={() => setDrawerBatchId(null)}
         models={resolvedModels}
         dataMap={dataMap}
@@ -1477,7 +1167,7 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
         onSave={handleSaveSubscription}
       />
 
-      {/* 订阅数据预览与 Web API 鉴权沙箱抽屉 */}
+      {/* 订阅审计与调试抽屉 */}
       <SubscriptionPreviewDrawer
         open={Boolean(activePreviewSub)}
         subscription={activePreviewSub}

@@ -126,14 +126,14 @@ function buildSubscriptionHierarchyTree(
                     {s.name}
                   </span>
                   {s.status !== 'Active' && (
-                    <Tag className="m-0 text-[10px] leading-4 px-1 shrink-0">已禁用</Tag>
+                    <Tag className="m-0 text-xs leading-4 px-1 shrink-0">已禁用</Tag>
                   )}
                 </div>
                 <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
-                  <Tag color={fmtMeta.tagColor} className="m-0 text-[10px] leading-4 px-1 shrink-0">
+                  <Tag color={fmtMeta.tagColor} className="m-0 text-xs leading-4 px-1 shrink-0">
                     {fmtMeta.cnName}
                   </Tag>
-                  <span className="text-[11px] font-mono text-gray-400 break-all">{s.viewCode}</span>
+                  <span className="text-xs font-mono text-gray-400 break-all">{s.viewCode}</span>
                 </div>
               </div>
             ),
@@ -144,10 +144,10 @@ function buildSubscriptionHierarchyTree(
           key: oNodeKey,
           title: (
             <Space size={4} className="text-xs">
-              <Tag color={oVal.badgeColor} className="m-0 text-[10px] leading-4 px-1">
+              <Tag color={oVal.badgeColor} className="m-0 text-xs leading-4 px-1">
                 {oVal.label}
               </Tag>
-              <span className="text-gray-400 text-[11px]">({oVal.subs.length})</span>
+              <span className="text-gray-400 text-xs">({oVal.subs.length})</span>
             </Space>
           ),
           children: subChildren,
@@ -255,7 +255,7 @@ export const SubscriptionTreeTransfer: React.FC<SubscriptionTreeTransferProps> =
                 : `${leftSubs.length} 项`}
             </span>
           </Checkbox>
-          <span className="text-xs font-medium text-gray-700">待选订阅 API（模型/版本/对象）</span>
+          <span className="text-xs font-medium text-gray-700">可授权 API</span>
         </div>
         <div className="p-2 border-b border-gray-100 flex items-center gap-1.5">
           <Input
@@ -337,7 +337,7 @@ export const SubscriptionTreeTransfer: React.FC<SubscriptionTreeTransferProps> =
                 : `${rightSubs.length} 项`}
             </span>
           </Checkbox>
-          <span className="text-xs font-medium text-gray-700">已授权 API（模型/版本/对象）</span>
+          <span className="text-xs font-medium text-gray-700">已授权 API</span>
         </div>
         <div className="p-2 border-b border-gray-100 flex items-center gap-1.5">
           <Input

@@ -1,9 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { EntityDirectory, MoreActions, FormSection, confirmRemoval } from './WorkControls';
 import {
-  Alert,
   Badge,
   Button,
-  Card,
   Col,
   Divider,
   Form,
@@ -11,12 +10,10 @@ import {
   InputNumber,
   message,
   Modal,
-  Popconfirm,
   Radio,
   Row,
   Select,
   Space,
-  Statistic,
   Switch,
   Table,
   Tabs,
@@ -27,28 +24,17 @@ import {
 } from 'antd';
 import type { DataNode } from 'antd/es/tree';
 import {
-  ApartmentOutlined,
   ArrowDownOutlined,
-  ArrowLeftOutlined,
   ArrowUpOutlined,
   BranchesOutlined,
-  CodeOutlined,
   CopyOutlined,
-  DatabaseOutlined,
   DeleteOutlined,
   EditOutlined,
-  ExclamationCircleOutlined,
-  EyeOutlined,
   LockOutlined,
   MenuFoldOutlined,
   MenuUnfoldOutlined,
-  PlayCircleOutlined,
   PlusOutlined,
-  RightOutlined,
-  SafetyCertificateOutlined,
   SearchOutlined,
-  SettingOutlined,
-  TableOutlined,
 } from '@ant-design/icons';
 import {
   derivePhysicalTableName,
@@ -75,7 +61,7 @@ import type {
 } from '../types';
 import { RuleStudioPanel } from './rules/RuleStudioPanel';
 
-const { Text, Paragraph } = Typography;
+const { Text } = Typography;
 
 const DATE_FORMAT_OPTIONS = [
   'yyyy/mm/dd',
@@ -248,6 +234,12 @@ export const ModelingModule: React.FC<ModelingModuleProps> = ({
 
   // 实体属性列表直接取 activeEntity.attributes
   const entityAttrs = activeEntity.attributes || [];
+  const [attrSearch, setAttrSearch] = useState('');
+  useEffect(() => setAttrSearch(''), [modelKey, activeEntity.key]);
+  const query = attrSearch.trim().toLowerCase();
+  const visibleAttrs = query
+    ? entityAttrs.filter((attr) => `${attr.label} ${attr.name}`.toLowerCase().includes(query))
+    : entityAttrs;
 
   const updateActiveEntityAttributes = (newAttrs: AttributeDef[]) => {
     const updatedEntities = currentModel.entities.map((e) => {
@@ -460,8 +452,6 @@ export const ModelingModule: React.FC<ModelingModuleProps> = ({
   };
 
   const [codeType, setCodeType] = useState<'sql' | 'ts' | 'java' | 'api'>('sql');
-  const [testInputCode, setTestInputCode] = useState('AR-5381');
-  const [testResult, setTestResult] = useState<string | null>(null);
 
   // ===================== 模型 CRUD 业务逻辑 =====================
 
@@ -816,93 +806,6 @@ export const ModelingModule: React.FC<ModelingModuleProps> = ({
 
   // ===================== 树数据与代码生成 =====================
 
-  const modelTreeData: DataNode[] = useMemo(() => {
-    const mainEntities = (currentModel?.entities || []).filter((e) => e.entityType === 'Main');
-    const extendEntities = (currentModel?.entities || []).filter((e) => e.entityType === 'Extend');
-    const domainEntities = (currentModel?.entities || []).filter((e) => e.entityType === 'Domain');
-
-    const renderEntityNode = (e: EntityMeta) => {
-      const chineseName = e.cnName ? e.cnName.split(' (')[0] : e.name;
-      const tagColor =
-        e.entityType === 'Main'
-          ? 'blue'
-          : e.entityType === 'Extend'
-            ? 'purple'
-            : 'default';
-      const tagLabel =
-        e.entityType === 'Main'
-          ? '主要'
-          : e.entityType === 'Extend'
-            ? '扩展'
-            : '字典';
-      const nodeIcon =
-        e.entityType === 'Main' ? (
-          <DatabaseOutlined />
-        ) : e.entityType === 'Extend' ? (
-          <BranchesOutlined />
-        ) : (
-          <TableOutlined />
-        );
-
-      return {
-        key: e.key,
-        title: (
-          <div className="flex items-center justify-between gap-1.5 w-full min-w-0 pr-1">
-            <span className="truncate text-xs font-medium" title={`${e.cnName} (${e.name})`}>
-              {chineseName}
-            </span>
-            <Tag
-              color={tagColor}
-              className="m-0 text-[10px] px-1.5 py-0 leading-[16px] shrink-0"
-            >
-              {tagLabel}
-            </Tag>
-          </div>
-        ),
-        icon: nodeIcon,
-      };
-    };
-
-    const treeGroups: DataNode[] = [
-      {
-        key: 'group-main',
-        title: (
-          <span className="font-semibold text-xs uppercase tracking-wider text-gray-500">
-            核心主实体 ({mainEntities.length})
-          </span>
-        ),
-        selectable: false,
-        children: mainEntities.map(renderEntityNode),
-      },
-    ];
-
-    if (extendEntities.length > 0) {
-      treeGroups.push({
-        key: 'group-extend',
-        title: (
-          <span className="font-semibold text-xs uppercase tracking-wider text-gray-500">
-            扩展实体 ({extendEntities.length})
-          </span>
-        ),
-        selectable: false,
-        children: extendEntities.map(renderEntityNode),
-      });
-    }
-
-    treeGroups.push({
-      key: 'group-domain',
-      title: (
-        <span className="font-semibold text-xs uppercase tracking-wider text-gray-500">
-          域引用 ({domainEntities.length})
-        </span>
-      ),
-      selectable: false,
-      children: domainEntities.map(renderEntityNode),
-    });
-
-    return treeGroups;
-  }, [currentModel]);
-
   const generatedCode = useMemo(() => {
     if (codeType === 'sql') {
       const cols = entityAttrs.map((a) => {
@@ -990,7 +893,7 @@ paths:
       summary: 写入或更新 ${activeEntity.name} 成员并执行业务规则校验`;
   }, [codeType, entityAttrs, activeEntity, currentModel]);
 
-  const modelRules = rules.filter((r) => r.modelKey === modelKey);
+  const modelRules = rules.filter((r) => r.modelKey === modelKey && r.entityKey === activeEntity.key);
 
   // 属性操作处理
   const handleOpenAddAttr = () => {
@@ -1196,21 +1099,7 @@ paths:
     message.success('已下移属性');
   };
 
-  // 全局统计数据
   const allModels = Object.values(models);
-  const totalEntitiesCount = allModels.reduce((acc, m) => acc + m.entities.length, 0);
-  const mainEntitiesCount = allModels.reduce(
-    (acc, m) => acc + m.entities.filter((e) => e.entityType === 'Main').length,
-    0
-  );
-  const extendEntitiesCount = allModels.reduce(
-    (acc, m) => acc + m.entities.filter((e) => e.entityType === 'Extend').length,
-    0
-  );
-  const domainEntitiesCount = allModels.reduce(
-    (acc, m) => acc + m.entities.filter((e) => e.entityType === 'Domain').length,
-    0
-  );
 
   // 过滤后的模型
   const filteredModels = allModels.filter(
@@ -1225,27 +1114,20 @@ paths:
       {/* ===================== 一级视图：模型列表 (Model List) ===================== */}
       {activeViewMode === 'overview' && (
         <div className="h-full flex flex-col gap-3 overflow-y-auto pr-1">
-          {/* 顶部统计与操作控制条 */}
-          <div className="mdm-card p-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
-                <div className="flex items-center gap-2">
-                  <ApartmentOutlined className="text-xl text-blue-600" />
-                  <h2 className="text-base font-bold text-gray-900 m-0">数据模型</h2>
-                  <Tag color="blue">{allModels.length} 个模型</Tag>
-                </div>
-                <div className="text-xs text-gray-500 mt-1">
-                  管理主数据模型及其实体、属性和业务规则。
-                </div>
+          <div className="flex h-full min-h-0 flex-col gap-3 overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-baseline gap-3">
+                <h2 className="m-0 text-base font-semibold text-gray-900">数据模型</h2>
+                <Text type="secondary">共 {allModels.length} 个</Text>
               </div>
-              <Space>
+              <Space wrap>
                 <Input
                   prefix={<SearchOutlined className="text-gray-400" />}
-                  placeholder="搜索模型名称或标识..."
+                  placeholder="搜索模型名称或标识"
                   allowClear
                   value={modelSearchText}
                   onChange={(e) => setModelSearchText(e.target.value)}
-                  style={{ width: 220 }}
+                  style={{ width: 240 }}
                 />
                 <Button type="primary" icon={<PlusOutlined />} onClick={handleOpenAddModel}>
                   新建模型
@@ -1253,179 +1135,83 @@ paths:
               </Space>
             </div>
 
-            <Divider className="my-3" />
-
-            {/* KPI 指标栏 */}
-            <Row gutter={16}>
-              <Col span={6}>
-                <Card size="small" className="bg-blue-50/50 border-blue-100">
-                  <Statistic
-                    title={<span className="text-xs text-gray-600">模型总数</span>}
-                    value={allModels.length}
-                    suffix={<span className="text-xs text-gray-400">套</span>}
-                    valueStyle={{ color: '#1677ff', fontWeight: 600, fontSize: 20 }}
-                  />
-                </Card>
-              </Col>
-              <Col span={6}>
-                <Card size="small" className="bg-emerald-50/50 border-emerald-100">
-                  <Statistic
-                    title={<span className="text-xs text-gray-600">核心主实体 (主要)</span>}
-                    value={mainEntitiesCount}
-                    suffix={<span className="text-xs text-gray-400">个</span>}
-                    valueStyle={{ color: '#059669', fontWeight: 600, fontSize: 20 }}
-                  />
-                </Card>
-              </Col>
-              <Col span={6}>
-                <Card size="small" className="bg-purple-50/50 border-purple-100">
-                  <Statistic
-                    title={<span className="text-xs text-gray-600">扩展实体 (扩展)</span>}
-                    value={extendEntitiesCount}
-                    suffix={<span className="text-xs text-gray-400">个</span>}
-                    valueStyle={{ color: '#7c3aed', fontWeight: 600, fontSize: 20 }}
-                  />
-                </Card>
-              </Col>
-              <Col span={6}>
-                <Card size="small" className="bg-amber-50/50 border-amber-100">
-                  <Statistic
-                    title={<span className="text-xs text-gray-600">域引用 (字典)</span>}
-                    value={domainEntitiesCount}
-                    suffix={<span className="text-xs text-gray-400">个</span>}
-                    valueStyle={{ color: '#d97706', fontWeight: 600, fontSize: 20 }}
-                  />
-                </Card>
-              </Col>
-            </Row>
-          </div>
-
-          {/* 模型卡片网格 */}
-          <Row gutter={[16, 16]}>
-            {filteredModels.map((m) => {
-              const isCurrent = m.key === modelKey;
-              const mainCount = m.entities.filter((e) => e.entityType === 'Main').length;
-              const extendCount = m.entities.filter((e) => e.entityType === 'Extend').length;
-              const domainCount = m.entities.filter((e) => e.entityType === 'Domain').length;
-
-              return (
-                <Col xs={24} sm={12} lg={8} key={m.key}>
-                  <Card
-                    hoverable
-                    className={`h-full flex flex-col justify-between border ${
-                      isCurrent ? 'border-blue-500 shadow-sm' : 'border-gray-200'
-                    }`}
-                    bodyStyle={{ padding: 16 }}
-                    actions={[
+            <Table<ModelMeta>
+              className="mdm-model-list"
+              size="small"
+              rowKey="key"
+              dataSource={filteredModels}
+              pagination={false}
+              scroll={{ x: 920, y: 'calc(100vh - 220px)' }}
+              locale={{ emptyText: modelSearchText ? '没有匹配的模型' : '暂无模型' }}
+              columns={[
+                {
+                  title: '模型名称',
+                  dataIndex: 'cnName',
+                  key: 'name',
+                  width: 250,
+                  render: (name: string, record) => (
+                    <div className="min-w-0">
+                      <div className="font-medium text-gray-900">{name}</div>
+                      <Text type="secondary" className="font-mono text-xs">{record.key}</Text>
+                    </div>
+                  ),
+                },
+                {
+                  title: '描述',
+                  dataIndex: 'description',
+                  key: 'description',
+                  ellipsis: true,
+                  render: (value?: string) => <Text type="secondary">{value || '—'}</Text>,
+                },
+                {
+                  title: '实体',
+                  key: 'entities',
+                  width: 220,
+                  render: (_, record) => {
+                    const main = record.entities.filter((entity) => entity.entityType === 'Main').length;
+                    const extend = record.entities.filter((entity) => entity.entityType === 'Extend').length;
+                    const domain = record.entities.filter((entity) => entity.entityType === 'Domain').length;
+                    return <Text>{main} 主实体 · {extend} 扩展 · {domain} 字典</Text>;
+                  },
+                },
+                {
+                  title: '状态',
+                  key: 'status',
+                  width: 130,
+                  render: (_, record) => record.key === modelKey
+                    ? <Badge status="success" text="当前模型" />
+                    : <Text type="secondary">—</Text>,
+                },
+                {
+                  title: '操作',
+                  key: 'actions',
+                  width: 120,
+                  fixed: 'right',
+                  render: (_, record) => (
+                    <Space size={4}>
                       <Button
                         type="link"
                         size="small"
-                        icon={<ApartmentOutlined />}
+                        className="px-0"
                         onClick={() => {
-                          onSelectModel(m.key);
-                          if (m.entities[0]) {
-                            setSelectedEntityKey(m.entities[0].key);
-                          }
+                          onSelectModel(record.key);
+                          if (record.entities[0]) setSelectedEntityKey(record.entities[0].key);
                           setViewMode('studio');
                         }}
-                      >
-                        进入建模设计
-                      </Button>,
-                      <Button
-                        type="text"
-                        size="small"
-                        icon={<EditOutlined />}
-                        onClick={() => handleOpenEditModel(m)}
-                      >
-                        编辑
-                      </Button>,
-                      <Button
-                        type="text"
-                        size="small"
-                        icon={<CopyOutlined />}
-                        onClick={() => handleCloneModel(m)}
-                      >
-                        克隆
-                      </Button>,
-                      <Popconfirm
-                        title="删除主数据模型"
-                        description={`确认彻底删除模型「${m.cnName}」吗？下属所有实体与元数据定义将被移除。`}
-                        okText="删除"
-                        cancelText="取消"
-                        okButtonProps={{ danger: true }}
-                        onConfirm={() => handleDeleteModel(m.key)}
-                      >
-                        <Button type="text" size="small" danger icon={<DeleteOutlined />}>
-                          删除
-                        </Button>
-                      </Popconfirm>,
-                    ]}
-                  >
-                    <div>
-                      <div className="flex items-start justify-between gap-2 mb-2">
-                        <div className="flex items-center gap-2">
-                          <div className="w-8 h-8 rounded bg-blue-50 text-blue-600 flex items-center justify-center text-base shrink-0">
-                            <DatabaseOutlined />
-                          </div>
-                          <div>
-                            <div className="font-semibold text-sm text-gray-900 leading-tight">
-                              {m.cnName}
-                            </div>
-                            <span className="text-[11px] text-gray-400 font-mono">{m.key}</span>
-                          </div>
-                        </div>
-                        {isCurrent && (
-                          <Tag color="success" className="m-0 text-[10px]">
-                            当前激活
-                          </Tag>
-                        )}
-                      </div>
-
-                      <Paragraph
-                        ellipsis={{ rows: 2 }}
-                        className="text-xs text-gray-500 min-h-[36px] mb-3"
-                      >
-                        {m.description || '暂无业务描述说明。'}
-                      </Paragraph>
-
-                      <div className="bg-gray-50 rounded p-2 flex justify-around text-center mb-3 border border-gray-100">
-                        <div>
-                          <div className="text-xs text-gray-400">主实体</div>
-                          <div className="font-semibold text-blue-600 text-sm">{mainCount}</div>
-                        </div>
-                        <div className="w-px bg-gray-200" />
-                        <div>
-                          <div className="text-xs text-gray-400">扩展</div>
-                          <div className="font-semibold text-purple-600 text-sm">{extendCount}</div>
-                        </div>
-                        <div className="w-px bg-gray-200" />
-                        <div>
-                          <div className="text-xs text-gray-400">域引用</div>
-                          <div className="font-semibold text-gray-600 text-sm">{domainCount}</div>
-                        </div>
-                      </div>
-
-                      <div>
-                        <div className="text-[11px] text-gray-400 mb-1">实体清单预览:</div>
-                        <div className="flex flex-wrap gap-1">
-                          {m.entities.slice(0, 4).map((e) => (
-                            <Tag key={e.key} className="m-0 text-[10px] px-1 py-0">
-                              {e.cnName ? e.cnName.split(' (')[0] : e.name}
-                            </Tag>
-                          ))}
-                          {m.entities.length > 4 && (
-                            <Tag className="m-0 text-[10px] px-1 py-0 text-gray-400">
-                              +{m.entities.length - 4} ...
-                            </Tag>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  </Card>
-                </Col>
-              );
-            })}
-          </Row>
+                      >打开</Button>
+                      <MoreActions label={`更多操作：${record.cnName}`} items={[
+                        { key: 'edit', label: '编辑', onClick: () => handleOpenEditModel(record) },
+                        { key: 'clone', label: '克隆', onClick: () => handleCloneModel(record) },
+                        { type: 'divider' },
+                        { key: 'delete', label: '删除', danger: true, disabled: allModels.length <= 1,
+                          onClick: () => confirmRemoval('删除模型', `确认删除“${record.cnName}”？其下实体和元数据也会删除。`, () => handleDeleteModel(record.key)) },
+                      ]} />
+                    </Space>
+                  ),
+                },
+              ]}
+            />
+          </div>
         </div>
       )}
 
@@ -1446,8 +1232,7 @@ paths:
               {!entitySiderCollapsed && (
                 <>
                   <div className="flex items-center gap-1.5 overflow-hidden">
-                    <span className="font-semibold text-sm truncate">实体列表</span>
-                    <Tag className="m-0 text-[10px]">{currentModel.entities.length}</Tag>
+                    <span className="font-semibold text-sm truncate">实体目录 ({currentModel.entities.length})</span>
                   </div>
                   <Space size={4}>
                     <Tooltip title="编辑当前模型元信息">
@@ -1493,17 +1278,7 @@ paths:
 
             {!entitySiderCollapsed ? (
               <div className="flex-1 overflow-y-auto">
-                <Tree
-                  showIcon
-                  defaultExpandAll
-                  selectedKeys={[activeEntity.key]}
-                  treeData={modelTreeData}
-                  onSelect={(keys) => {
-                    if (keys.length > 0 && !String(keys[0]).startsWith('group-')) {
-                      setSelectedEntityKey(String(keys[0]));
-                    }
-                  }}
-                />
+                <EntityDirectory entities={currentModel.entities} selected={activeEntity.key} onSelect={setSelectedEntityKey} />
               </div>
             ) : (
               <div
@@ -1514,11 +1289,11 @@ paths:
                   title={`当前实体: ${activeEntity.cnName.split(' (')[0]} (点击展开)`}
                   placement="right"
                 >
-                  <div className="w-8 h-8 rounded bg-blue-50 text-blue-600 flex items-center justify-center font-bold text-xs hover:bg-blue-100 transition-colors shadow-xs">
+                  <div className="w-8 h-8 rounded bg-gray-100 text-gray-600 flex items-center justify-center font-medium text-xs hover:bg-gray-200 transition-colors">
                     {activeEntity.cnName.charAt(0)}
                   </div>
                 </Tooltip>
-                <div className="text-[11px] text-gray-400 font-medium [writing-mode:vertical-lr] tracking-widest hover:text-blue-600 transition-colors">
+                <div className="text-xs text-gray-400 font-medium [writing-mode:vertical-lr] tracking-widest hover:text-blue-600 transition-colors">
                   {activeEntity.cnName.split(' (')[0]}
                 </div>
               </div>
@@ -1528,33 +1303,20 @@ paths:
             {/* 右侧建模工作区 */}
             <div className="mdm-card flex-1 min-w-0 p-3 overflow-y-auto">
               {/* 实体头部详情与管理按钮 */}
-              <div className="flex items-center justify-between mb-2 pb-2 border-b border-gray-100">
-                <div>
-                  <Space size={8}>
-                    <span className="text-base font-semibold">{activeEntity.cnName}</span>
-                    <Tag color="blue">{activeEntity.tableName}</Tag>
-                    <Tooltip title="创建实体时自动生成的导入暂存表">
-                      <Tag color="cyan">{getEntityStagingTableName(activeEntity)}</Tag>
-                    </Tooltip>
-                    <Tag
-                      color={
-                        activeEntity.entityType === 'Main'
-                          ? 'blue'
-                          : activeEntity.entityType === 'Extend'
-                            ? 'purple'
-                            : 'default'
-                      }
-                    >
-                      {activeEntity.entityType === 'Main'
-                        ? '核心主实体 (主要)'
-                        : activeEntity.entityType === 'Extend'
-                          ? '扩展实体 (扩展)'
-                          : '域引用字典 (字典)'}
-                    </Tag>
-                  </Space>
-                  <div className="text-xs text-gray-500 mt-0.5">
-                    {activeEntity.description || '暂无业务描述'}
+              <div className="flex items-start justify-between gap-3 mb-1">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="text-base font-semibold truncate" title={activeEntity.cnName}>{activeEntity.cnName.split(' (')[0]}</span>
+                    <span className="font-mono text-xs text-gray-600 truncate" title={activeEntity.name}>{activeEntity.name}</span>
+                    <span className="text-xs text-gray-600 shrink-0">
+                      {activeEntity.entityType === 'Main' ? '主实体' : activeEntity.entityType === 'Extend' ? '扩展实体' : '字典'}
+                    </span>
                   </div>
+                  <div className="flex gap-4 text-xs text-gray-600 mt-1">
+                    <span className="truncate" title={activeEntity.tableName}>主表 <code>{activeEntity.tableName}</code></span>
+                    <span className="truncate" title={getEntityStagingTableName(activeEntity)}>暂存表 <code>{getEntityStagingTableName(activeEntity)}</code></span>
+                  </div>
+                  {activeEntity.description && <div className="truncate text-xs text-gray-500 mt-1" title={activeEntity.description}>{activeEntity.description}</div>}
                 </div>
 
                 <Space size={8}>
@@ -1565,24 +1327,19 @@ paths:
                   >
                     编辑实体
                   </Button>
-                  <Popconfirm
-                    title="删除当前实体"
-                    description={`确认删除实体「${activeEntity.cnName}」及其全部属性吗？`}
-                    okText="删除"
-                    cancelText="取消"
-                    okButtonProps={{ danger: true }}
-                    onConfirm={() => handleDeleteEntity(activeEntity.key)}
-                  >
-                    <Button size="small" danger icon={<DeleteOutlined />}>
-                      删除实体
-                    </Button>
-                  </Popconfirm>
-                  <Button
-                    size="small"
-                    onClick={() => message.success(`已导出 ${currentModel.name} 数据字典 JSON`)}
-                  >
-                    导出元数据字典
-                  </Button>
+                  <MoreActions items={[
+                    { key: 'dictionary', label: '导出模型字典', onClick: () => {
+                      const url = URL.createObjectURL(new Blob([JSON.stringify(currentModel, null, 2)], { type: 'application/json' }));
+                      const a = document.createElement('a');
+                      a.href = url;
+                      a.download = `${currentModel.key}.json`;
+                      a.click();
+                      URL.revokeObjectURL(url);
+                    } },
+                    { type: 'divider' },
+                    { key: 'delete', label: '删除实体', danger: true, disabled: activeEntity.entityType === 'Main',
+                      onClick: () => confirmRemoval(`删除实体「${activeEntity.cnName}」？`, '该实体的全部属性也会删除。', () => handleDeleteEntity(activeEntity.key)) },
+                  ]} />
                 </Space>
               </div>
 
@@ -1595,7 +1352,11 @@ paths:
                     children: (
                       <div>
                         <div className="flex justify-between items-center mb-2">
-                          <span className="font-semibold text-sm text-gray-700">属性定义列表</span>
+                          <Space>
+                            <Input allowClear prefix={<SearchOutlined />} style={{ width: 255 }} placeholder="搜索属性名称或字段名"
+                              value={attrSearch} onChange={(e) => setAttrSearch(e.target.value)} />
+                            {query && <span className="text-xs text-gray-600">匹配 {visibleAttrs.length} 项</span>}
+                          </Space>
                           <Button
                             type="primary"
                             icon={<PlusOutlined />}
@@ -1608,60 +1369,31 @@ paths:
                           size="small"
                           rowKey="name"
                           pagination={false}
-                          dataSource={entityAttrs}
+                          dataSource={visibleAttrs}
+                          scroll={{ x: 790 }}
                           columns={[
                             {
-                              title: '物理标识',
-                              dataIndex: 'name',
-                              width: 160,
-                              render: (v) => <span className="font-mono font-medium text-gray-800">{v}</span>,
-                            },
-                            { title: '展示标签', dataIndex: 'label', width: 140 },
-                            {
-                              title: '属性分类',
-                              dataIndex: 'kind',
-                              width: 100,
-                              render: (k) => (
-                                <Tag
-                                  color={
-                                    k === 'domain' ? 'blue' : k === 'file' ? 'purple' : 'default'
-                                  }
-                                >
-                                  {k === 'domain'
-                                    ? '域引用'
-                                    : k === 'file'
-                                      ? '文件'
-                                      : '自由属性'}
-                                </Tag>
+                              title: '属性 / 字段名',
+                              key: 'name',
+                              width: 174,
+                              render: (_, attr) => (
+                                <div>
+                                  <div className="truncate" title={attr.label}>{attr.label}</div>
+                                  <div className="truncate font-mono text-xs text-gray-600" title={attr.name}>{attr.name}</div>
+                                </div>
                               ),
                             },
                             {
-                              title: '数据类型 / 域引用',
+                              title: '类型 / 引用',
                               key: 'type_or_ref',
-                              width: 160,
+                              width: 140,
                               render: (_, r) => {
                                 if (r.kind === 'domain') {
-                                  const targetModelName =
-                                    r.domainModel && r.domainModel !== currentModel.key
-                                      ? models[r.domainModel]?.name || r.domainModel
-                                      : null;
-                                  return (
-                                    <Space size={4}>
-                                      <Tag color="cyan">域引用</Tag>
-                                      {targetModelName && (
-                                        <Tag color="geekblue" className="m-0 text-[10px]">
-                                          {targetModelName}
-                                        </Tag>
-                                      )}
-                                      <span className="text-xs font-mono font-medium text-blue-700">
-                                        {r.domainEntity || '-'}
-                                      </span>
-                                    </Space>
-                                  );
+                                  const model = r.domainModel && r.domainModel !== currentModel.key ? `${models[r.domainModel]?.name || r.domainModel}.` : '';
+                                  const ref = `${model}${r.domainEntity || '—'}`;
+                                  return <div>域引用<div className="font-mono text-xs text-gray-600 truncate" title={ref}>{ref}</div></div>;
                                 }
-                                if (r.kind === 'file') {
-                                  return <Tag color="purple">文件附件</Tag>;
-                                }
+                                if (r.kind === 'file') return '附件';
                                 const dtLabel =
                                   r.dataType === 'Text' || r.dataType === 'String'
                                     ? '文本'
@@ -1672,13 +1404,13 @@ paths:
                                         : r.dataType === 'Link'
                                           ? '链接'
                                           : r.dataType;
-                                return <Tag>{dtLabel}</Tag>;
+                                return dtLabel;
                               },
                             },
                             {
-                              title: '长度 / 精度 / 格式',
+                              title: '格式',
                               key: 'format_spec',
-                              width: 180,
+                              width: 126,
                               render: (_, r) => {
                                 if (r.kind === 'domain' || r.kind === 'file') {
                                   return <span className="text-gray-400 text-xs">-</span>;
@@ -1694,7 +1426,7 @@ paths:
                                     <div className="text-xs text-gray-600 leading-tight">
                                       <div>精度: {r.precision ?? 2}</div>
                                       {r.numberMask && (
-                                        <div className="font-mono text-gray-500 text-[11px] mt-0.5">
+                                        <div className="font-mono text-gray-500 text-xs mt-0.5">
                                           {r.numberMask}
                                         </div>
                                       )}
@@ -1703,7 +1435,7 @@ paths:
                                 }
                                 if (r.dataType === 'DateTime' || r.dataType === 'Date') {
                                   return (
-                                    <span className="font-mono text-xs text-gray-700 bg-gray-50 px-1.5 py-0.5 rounded border border-gray-100">
+                                    <span className="font-mono text-xs text-gray-700 ">
                                       {r.dateFormat || 'yyyy-MM-dd'}
                                     </span>
                                   );
@@ -1712,15 +1444,15 @@ paths:
                               },
                             },
                             {
-                              title: '显示长度',
+                              title: '列宽',
                               dataIndex: 'displayWidth',
-                              width: 85,
+                              width: 58,
                               render: (v) => <span className="font-mono font-medium">{v ?? 50}</span>,
                             },
                             {
-                              title: '安全分级 / 加密脱敏',
+                              title: '安全与脱敏',
                               key: 'security_spec',
-                              width: 210,
+                              width: 176,
                               render: (_, r) => {
                                 const lvl = r.securityLevel || (r.encrypted ? 'CONFIDENTIAL' : r.maskRule && r.maskRule !== 'none' ? 'SENSITIVE' : 'PUBLIC');
                                 const meta = SECURITY_LEVEL_META[lvl];
@@ -1728,22 +1460,16 @@ paths:
                                 return (
                                   <div className="flex flex-wrap items-center gap-1">
                                     <Tooltip title={meta.description}>
-                                      <Tag color={meta.color} className="m-0 text-[11px]">
-                                        {meta.shortLabel}
-                                      </Tag>
+                                      <span className="text-xs">{meta.shortLabel}</span>
                                     </Tooltip>
                                     {r.encrypted && (
                                       <Tooltip title={`AES-256-GCM 密文存储 + 伴生盲索引列 ${r.name.toLowerCase()}_bidx`}>
-                                        <Tag color="purple" icon={<LockOutlined />} className="m-0 text-[10px]">
-                                          AES+盲索引
-                                        </Tag>
+                                        <span className="text-xs"><LockOutlined /> 加密</span>
                                       </Tooltip>
                                     )}
                                     {r.maskRule && r.maskRule !== 'none' && (
                                       <Tooltip title={`脱敏示例: ${ruleOpt?.sampleInput} → ${ruleOpt?.sampleOutput}`}>
-                                        <Tag color="cyan" className="m-0 text-[10px] font-mono">
-                                          {r.maskRule}
-                                        </Tag>
+                                        <code className="text-xs text-gray-600">{r.maskRule}</code>
                                       </Tooltip>
                                     )}
                                   </div>
@@ -1751,68 +1477,23 @@ paths:
                               },
                             },
                             {
-                              title: '排序 / 操作',
+                              title: '操作',
                               key: 'actions',
-                              width: 160,
-                              render: (_, attr, index) => {
-                                const isCoreAttr = attr.name === 'Code' || attr.name === 'Name';
+                              fixed: 'right',
+                              width: 108,
+                              render: (_, attr) => {
+                                const index = entityAttrs.indexOf(attr);
+                                const core = attr.name === 'Code' || attr.name === 'Name';
                                 return (
-                                  <Space size={1}>
-                                    <Tooltip title={index === 0 ? '已在最顶部' : '上移属性'}>
-                                      <Button
-                                        size="small"
-                                        type="text"
-                                        disabled={index === 0}
-                                        icon={<ArrowUpOutlined />}
-                                        onClick={() => handleMoveUpAttr(index)}
-                                      />
-                                    </Tooltip>
-                                    <Tooltip title={index === entityAttrs.length - 1 ? '已在最底部' : '下移属性'}>
-                                      <Button
-                                        size="small"
-                                        type="text"
-                                        disabled={index === entityAttrs.length - 1}
-                                        icon={<ArrowDownOutlined />}
-                                        onClick={() => handleMoveDownAttr(index)}
-                                      />
-                                    </Tooltip>
-                                    <Tooltip title="修改属性定义">
-                                      <Button
-                                        size="small"
-                                        type="text"
-                                        icon={<EditOutlined />}
-                                        className="text-blue-600 hover:text-blue-700"
-                                        onClick={() => handleOpenEditAttr(attr)}
-                                      />
-                                    </Tooltip>
-                                    {isCoreAttr ? (
-                                      <Tooltip title="基准属性 (Code/Name) 锁定不可删除">
-                                        <Button
-                                          size="small"
-                                          type="text"
-                                          disabled
-                                          icon={<DeleteOutlined className="text-gray-300" />}
-                                        />
-                                      </Tooltip>
-                                    ) : (
-                                      <Popconfirm
-                                        title="删除属性字段"
-                                        description={`确认删除属性「${attr.label} (${attr.name})」吗？`}
-                                        okText="删除"
-                                        cancelText="取消"
-                                        okButtonProps={{ danger: true }}
-                                        onConfirm={() => handleDeleteAttr(attr.name)}
-                                      >
-                                        <Tooltip title="删除属性">
-                                          <Button
-                                            size="small"
-                                            type="text"
-                                            danger
-                                            icon={<DeleteOutlined />}
-                                          />
-                                        </Tooltip>
-                                      </Popconfirm>
-                                    )}
+                                  <Space size={4}>
+                                    <Button size="small" type="link" onClick={() => handleOpenEditAttr(attr)}>编辑</Button>
+                                    <MoreActions items={[
+                                      { key: 'up', label: '上移', disabled: !!query || index === 0, onClick: () => handleMoveUpAttr(index) },
+                                      { key: 'down', label: '下移', disabled: !!query || index === entityAttrs.length - 1, onClick: () => handleMoveDownAttr(index) },
+                                      { type: 'divider' },
+                                      { key: 'delete', label: core ? '基础属性不可删除' : '删除属性', danger: true, disabled: core,
+                                        onClick: () => confirmRemoval(`删除属性「${attr.label}」？`, `将从实体中移除字段 ${attr.name}，此操作无法撤销。`, () => handleDeleteAttr(attr.name)) },
+                                    ]} />
                                   </Space>
                                 );
                               },
@@ -1824,19 +1505,11 @@ paths:
                   },
                   {
                     key: 'hierarchy',
-                    label: `派生层级定义 (${currentModelHierarchies.length})`,
+                    label: `派生层级 (${currentModelHierarchies.length})`,
                     children: (
                       <div>
                         <div className="flex justify-between items-center mb-3">
-                          <div>
-                            <div className="flex items-center gap-2">
-                              <span className="font-semibold text-sm">模型派生层级列表</span>
-                              <Tag color="blue">{currentModelHierarchies.length} 个层级定义</Tag>
-                            </div>
-                            <div className="text-xs text-gray-500 mt-0.5">
-                              遵循 SQL Server MDS 架构规范（tblDerivedHierarchy），基于实体间域引用外键（DBA）自动派生业务多维树，无须维护冗余汇总节点。
-                            </div>
-                          </div>
+                          <span className="text-gray-600">{currentModel.cnName.split(' (')[0]}</span>
                           <Button
                             type="primary"
                             icon={<PlusOutlined />}
@@ -1869,92 +1542,36 @@ paths:
                               title: '层级编码',
                               dataIndex: 'code',
                               width: 150,
-                              render: (v) => <Tag className="font-mono text-xs">{v}</Tag>,
+                              render: (v) => <code className="text-xs break-all">{v}</code>,
                             },
                             {
-                              title: '派生链条定义 (Derived Levels Chain)',
+                              title: '层级路径',
                               key: 'levels',
-                              render: (_, r) => (
-                                <div className="flex flex-wrap items-center gap-1.5 py-1">
-                                  {r.levels.map((lvl, idx) => (
-                                    <React.Fragment key={lvl.level}>
-                                      <Tag
-                                        color={
-                                          idx === 0
-                                            ? 'blue'
-                                            : idx === r.levels.length - 1
-                                              ? 'purple'
-                                              : 'cyan'
-                                        }
-                                        className="m-0 text-xs px-2 py-0.5"
-                                      >
-                                        <span className="font-semibold">{lvl.displayName || lvl.entityKey}</span>
-                                        {lvl.foreignKeyAttr && (
-                                          <span className="text-[10px] opacity-75 ml-1">
-                                            (外键: {lvl.foreignKeyAttr})
-                                          </span>
-                                        )}
-                                      </Tag>
-                                      {idx < r.levels.length - 1 && (
-                                        <span className="text-gray-400 font-bold text-xs mx-0.5">➔</span>
-                                      )}
-                                    </React.Fragment>
-                                  ))}
-                                </div>
-                              ),
+                              render: (_, r) => r.levels.map((level, index) => (
+                                <span key={level.level} title={level.foreignKeyAttr ? `外键：${level.foreignKeyAttr}` : level.entityKey}>
+                                  {index > 0 && ' → '}{level.displayName || level.entityKey}
+                                </span>
+                              )),
                             },
                             {
                               title: '空值锚定',
                               dataIndex: 'anchorNullRecursions',
-                              width: 120,
-                              render: (v) =>
-                                v ? (
-                                  <Tag color="green">未分类锚定</Tag>
-                                ) : (
-                                  <Tag color="default">不锚定</Tag>
-                                ),
+                              width: 94,
+                              render: (v) => v ? '未分类' : '不锚定',
                             },
                             {
                               title: '操作',
                               key: 'actions',
-                              width: 150,
+                              width: 110,
                               render: (_, r) => (
                                 <Space size={4}>
-                                  <Tooltip title="预览层级树状图">
-                                    <Button
-                                      size="small"
-                                      type="text"
-                                      icon={<EyeOutlined />}
-                                      onClick={() => handlePreviewDh(r)}
-                                    >
-                                      预览
-                                    </Button>
-                                  </Tooltip>
-                                  <Tooltip title="编辑层级定义">
-                                    <Button
-                                      size="small"
-                                      type="text"
-                                      icon={<EditOutlined />}
-                                      onClick={() => handleOpenEditDh(r)}
-                                    />
-                                  </Tooltip>
-                                  <Popconfirm
-                                    title="删除派生层级"
-                                    description={`确认删除层级「${r.name}」吗？删除后主数据浏览器将不再呈现该层级树。`}
-                                    okText="删除"
-                                    cancelText="取消"
-                                    okButtonProps={{ danger: true }}
-                                    onConfirm={() => handleDeleteDh(r.id)}
-                                  >
-                                    <Tooltip title="删除层级">
-                                      <Button
-                                        size="small"
-                                        type="text"
-                                        danger
-                                        icon={<DeleteOutlined />}
-                                      />
-                                    </Tooltip>
-                                  </Popconfirm>
+                                  <Button size="small" type="link" onClick={() => handlePreviewDh(r)}>预览</Button>
+                                  <MoreActions items={[
+                                    { key: 'edit', label: '编辑层级', onClick: () => handleOpenEditDh(r) },
+                                    { type: 'divider' },
+                                    { key: 'remove', danger: true, label: '删除层级',
+                                      onClick: () => confirmRemoval(`删除层级「${r.name}」？`, '浏览器将不再显示该层级树。', () => handleDeleteDh(r.id)) },
+                                  ]} />
                                 </Space>
                               ),
                             },
@@ -1965,17 +1582,16 @@ paths:
                   },
                   {
                     key: 'rules',
-                    label: `业务规则引擎 (${modelRules.length})`,
-                    icon: <SafetyCertificateOutlined />,
+                    label: `业务规则 (${modelRules.length})`,
                     children: (
                       <RuleStudioPanel
+                        key={`${modelKey}:${activeEntity.key}`}
                         modelKey={modelKey}
                         currentModel={currentModel}
                         activeEntity={activeEntity}
                         rules={rules}
                         onUpdateRules={onUpdateRules}
                         dataMap={dataMap}
-                        onUpdateDataMap={onUpdateDataMap}
                         currentVersion={currentVersion}
                         onOpenValidation={onOpenValidation}
                       />
@@ -1984,7 +1600,6 @@ paths:
                   {
                     key: 'codegen',
                     label: '代码生成',
-                    icon: <CodeOutlined />,
                     children: (
                       <div>
                         <div className="flex justify-between items-center mb-2">
@@ -2029,16 +1644,17 @@ paths:
 
       {/* ===================== 模态弹窗：新建 / 编辑模型 ===================== */}
       <Modal
+        className="mdm-form-modal"
         title={modelModalMode === 'add' ? '新建模型' : '编辑模型'}
         open={modelModalOpen}
         onCancel={() => setModelModalOpen(false)}
         onOk={handleSaveModel}
-        okText={modelModalMode === 'add' ? '立即创建' : '保存修改'}
+        okText={modelModalMode === 'add' ? '创建' : '保存修改'}
       >
         <Form form={modelForm} layout="vertical" size="small" className="mt-3">
           <Form.Item
             name="key"
-            label="模型英文标识 (Key)"
+            label="模型标识"
             rules={[
               { required: true, message: '请输入模型英文标识' },
               { pattern: /^[A-Za-z0-9_]+$/, message: '仅支持字母、数字与下划线' },
@@ -2074,7 +1690,8 @@ paths:
 
       {/* ===================== 模态弹窗：新建 / 编辑实体 ===================== */}
       <Modal
-        title={entityModalMode === 'add' ? `向「${currentModel?.cnName}」新建实体` : '编辑实体元属性'}
+        className="mdm-form-modal"
+        title={entityModalMode === 'add' ? `向「${currentModel?.cnName}」新建实体` : '编辑实体'}
         open={entityModalOpen}
         onCancel={() => setEntityModalOpen(false)}
         onOk={handleSaveEntity}
@@ -2187,7 +1804,7 @@ paths:
             label="实体分类"
             rules={[{ required: true, message: '请选择实体分类' }]}
           >
-            <Radio.Group className="flex flex-col gap-2.5">
+            <Radio.Group>
               <Radio
                 value="Main"
                 disabled={
@@ -2198,15 +1815,7 @@ paths:
                       )
                 }
               >
-                <div className="inline-block align-top">
-                  <Space size={6}>
-                    <span className="font-medium text-blue-600">核心主实体 (Main)</span>
-                    <Tag color="blue" className="m-0 text-[10px]">主要</Tag>
-                  </Space>
-                  <div className="text-xs text-gray-500 mt-0.5">
-                    具备独立业务生命周期的主数据核心对象（每个模型仅限1个）
-                  </div>
-                </div>
+                主实体（每个模型仅一个）
               </Radio>
 
               <Radio
@@ -2219,15 +1828,7 @@ paths:
                   )
                 }
               >
-                <div className="inline-block align-top">
-                  <Space size={6}>
-                    <span className="font-medium text-purple-600">扩展实体 (Extend)</span>
-                    <Tag color="purple" className="m-0 text-[10px]">扩展</Tag>
-                  </Space>
-                  <div className="text-xs text-gray-500 mt-0.5">
-                    对主数据核心对象进行扩展，通常是一对一或者一对多（可配置1到多个）
-                  </div>
-                </div>
+                扩展实体
               </Radio>
 
               <Radio
@@ -2240,15 +1841,7 @@ paths:
                   )
                 }
               >
-                <div className="inline-block align-top">
-                  <Space size={6}>
-                    <span className="font-medium text-gray-700">域引用字典 (Domain)</span>
-                    <Tag className="m-0 text-[10px]">字典</Tag>
-                  </Space>
-                  <div className="text-xs text-gray-500 mt-0.5">
-                    用于枚举、层级分类与维度引用的字典表（可配置1到多个）
-                  </div>
-                </div>
+                字典
               </Radio>
             </Radio.Group>
           </Form.Item>
@@ -2257,23 +1850,21 @@ paths:
             <Col span={12}>
               <Form.Item
                 name="softDelete"
-                label="软删除 (Soft Delete)"
+                label="软删除"
                 valuePropName="checked"
                 initialValue={true}
-                extra={<span className="text-[11px] text-gray-400">治理合规策略：全实体强制开启，只读不可关闭</span>}
               >
-                <Switch checkedChildren="强制开启" unCheckedChildren="关闭" disabled />
+                <Switch className="mdm-status-switch" checkedChildren="强制开启" unCheckedChildren="关闭" disabled />
               </Form.Item>
             </Col>
             <Col span={12}>
               <Form.Item
                 name="auditLog"
-                label="全量审计日志 (Audit Log)"
+                label="全量审计日志"
                 valuePropName="checked"
                 initialValue={true}
-                extra={<span className="text-[11px] text-gray-400">治理合规策略：全实体强制开启，只读不可关闭</span>}
               >
-                <Switch checkedChildren="强制开启" unCheckedChildren="关闭" disabled />
+                <Switch className="mdm-status-switch" checkedChildren="强制开启" unCheckedChildren="关闭" disabled />
               </Form.Item>
             </Col>
           </Row>
@@ -2286,6 +1877,7 @@ paths:
 
       {/* ===================== 模态弹窗：新建 / 编辑属性 ===================== */}
       <Modal
+        className="mdm-form-modal"
         title={
           attrModalMode === 'add'
             ? `向「${activeEntity.cnName}」新增属性`
@@ -2303,7 +1895,7 @@ paths:
             <Col span={12}>
               <Form.Item
                 name="name"
-                label="物理标识 (字段名)"
+                label="字段名"
                 rules={[
                   { required: true, message: '请输入物理标识' },
                   { pattern: /^[A-Za-z0-9_]+$/, message: '仅支持字母、数字与下划线' },
@@ -2327,7 +1919,7 @@ paths:
             <Col span={12}>
               <Form.Item
                 name="label"
-                label="展示标签 (中文名)"
+                label="属性名称"
                 rules={[{ required: true, message: '请输入展示标签' }]}
               >
                 <Input placeholder="例如: 授信额度, 产品子类" />
@@ -2366,10 +1958,10 @@ paths:
                       >
                         <Select
                           options={[
-                            { label: '文本 (Text)', value: 'Text' },
-                            { label: '数字 (Number)', value: 'Number' },
-                            { label: '日期/时间 (DateTime)', value: 'DateTime' },
-                            { label: '链接 (Link)', value: 'Link' },
+                            { label: '文本', value: 'Text' },
+                            { label: '数字', value: 'Number' },
+                            { label: '日期/时间', value: 'DateTime' },
+                            { label: '链接', value: 'Link' },
                           ]}
                         />
                       </Form.Item>
@@ -2516,40 +2108,36 @@ paths:
             }}
           </Form.Item>
 
-          {/* 4. 显示长度与默认值 */}
+          {/* 4. 列宽与默认值 */}
           <Row gutter={12}>
             <Col span={12}>
               <Form.Item
                 name="displayWidth"
-                label="显示长度"
+                label="列宽"
                 initialValue={50}
                 tooltip="在主数据浏览器中的列显示宽度，默认 50"
-                rules={[{ required: true, message: '请输入显示长度' }]}
+                rules={[{ required: true, message: '请输入列宽' }]}
               >
                 <InputNumber min={10} max={1000} style={{ width: '100%' }} placeholder="默认 50" />
               </Form.Item>
             </Col>
             <Col span={12}>
-              <Form.Item name="defaultValue" label="默认值 (Default Value)">
+              <Form.Item name="defaultValue" label="默认值">
                 <Input placeholder="未设置时为空" />
               </Form.Item>
             </Col>
           </Row>
 
-          {/* 5. L1 属性元数据固有约束（将同步反映在规则引擎只读基线看板中） */}
-          <div className="bg-slate-50 border border-slate-200 rounded p-2.5 mt-1">
-            <div className="text-xs font-semibold text-slate-700 mb-2">
-              L1. 属性元数据固有约束（底层 DDL / ORM 保障，无需在规则引擎重复配置）
-            </div>
+          <FormSection title="字段约束">
             <Row gutter={16}>
               <Col span={12}>
                 <Form.Item
                   name="required"
-                  label="静态必填 (NOT NULL)"
+                  label="必填"
                   valuePropName="checked"
                   className="mb-0"
                 >
-                  <Switch
+                  <Switch className="mdm-status-switch"
                     checkedChildren="必填"
                     unCheckedChildren="可空"
                     disabled={editingAttrName === 'Code' || editingAttrName === 'Name'}
@@ -2559,11 +2147,11 @@ paths:
               <Col span={12}>
                 <Form.Item
                   name="isUnique"
-                  label="单列唯一约束 (UNIQUE)"
+                  label="单列唯一"
                   valuePropName="checked"
                   className="mb-0"
                 >
-                  <Switch
+                  <Switch className="mdm-status-switch"
                     checkedChildren="唯一"
                     unCheckedChildren="允许重复"
                     disabled={editingAttrName === 'Code'}
@@ -2571,19 +2159,14 @@ paths:
                 </Form.Item>
               </Col>
             </Row>
-          </div>
+          </FormSection>
 
-          {/* 6. 数据安全分级、存储加密与动态脱敏策略 */}
-          <div className="bg-purple-50/60 border border-purple-200 rounded p-2.5 mt-2.5">
-            <div className="text-xs font-semibold text-purple-900 mb-2 flex items-center justify-between">
-              <span>S1. 数据安全分级、AES-256 落库加密与动态脱敏策略</span>
-              <Tag color="purple" className="m-0 text-[10px]">元数据驱动全链路生效</Tag>
-            </div>
+          <FormSection title="安全与脱敏">
             <Row gutter={12}>
               <Col span={12}>
                 <Form.Item
                   name="securityLevel"
-                  label="敏感安全分级 (Security Level)"
+                  label="安全分级"
                   initialValue="PUBLIC"
                 >
                   <Select
@@ -2613,7 +2196,7 @@ paths:
               <Col span={12}>
                 <Form.Item
                   name="maskRule"
-                  label="动态脱敏掩码算法 (Mask Rule)"
+                  label="脱敏规则"
                   initialValue="none"
                 >
                   <Select
@@ -2652,7 +2235,7 @@ paths:
                           valuePropName="checked"
                           className="mb-0"
                         >
-                          <Switch
+                          <Switch className="mdm-status-switch"
                             checkedChildren="密文+盲索引"
                             unCheckedChildren="明文存储"
                             disabled={editingAttrName === 'Code' || editingAttrName === 'Name' || secLvl === 'CONFIDENTIAL'}
@@ -2660,7 +2243,7 @@ paths:
                         </Form.Item>
                       </Col>
                       <Col span={12}>
-                        <div className="text-[11px] bg-white border border-purple-100 rounded px-2 py-1 text-gray-600">
+                        <div className="text-xs bg-white border border-purple-100 rounded px-2 py-1 text-gray-600">
                           <span>掩码预览：</span>
                           <span className="font-mono text-gray-400 line-through mr-1">{sampleRaw}</span>
                           <span>→</span>
@@ -2670,10 +2253,10 @@ paths:
                         </div>
                       </Col>
                     </Row>
-                    <div className="text-[11px] text-purple-800 leading-snug">
+                    <div className="text-xs text-purple-800 leading-snug">
                       {SECURITY_LEVEL_META[secLvl]?.description}
                       {isEnc && (
-                        <span className="block font-mono text-[10px] text-purple-700 mt-0.5">
+                        <span className="block font-mono text-xs text-purple-700 mt-0.5">
                           DDL 预览：主列存储 ENC:v1:... 随机密文，自动维护伴生列 {fieldName}_bidx (HMAC-SHA256) 支撑唯一性规则与精确检索。
                         </span>
                       )}
@@ -2682,17 +2265,18 @@ paths:
                 );
               }}
             </Form.Item>
-          </div>
+          </FormSection>
         </Form>
       </Modal>
 
       {/* ===================== 模态弹窗：新建 / 编辑派生层级 ===================== */}
       <Modal
-        title={dhModalMode === 'add' ? '新建派生层级 (Derived Hierarchy)' : `编辑派生层级「${editingDhId}」`}
+        className="mdm-form-modal"
+        title={dhModalMode === 'add' ? '新建派生层级' : `编辑派生层级「${editingDhId}」`}
         open={dhModalOpen}
         onCancel={() => setDhModalOpen(false)}
         onOk={handleSaveDh}
-        okText={dhModalMode === 'add' ? '立即创建' : '保存修改'}
+        okText={dhModalMode === 'add' ? '创建' : '保存修改'}
         width={720}
       >
         <Form form={dhForm} layout="vertical" size="small" className="mt-2">
@@ -2734,7 +2318,7 @@ paths:
                 initialValue={true}
                 tooltip="开启后，外键为空的未分类成员将聚合在顶层「未分类/空值归属」分组下"
               >
-                <Switch checkedChildren="开启锚定" unCheckedChildren="不锚定" />
+                <Switch className="mdm-status-switch" checkedChildren="开启锚定" unCheckedChildren="不锚定" />
               </Form.Item>
             </Col>
           </Row>
@@ -2744,7 +2328,7 @@ paths:
           {/* 派生层级级别设计器 */}
           <div className="mb-2 flex items-center justify-between">
             <div>
-              <span className="font-semibold text-sm">层级链条配置 (Levels Chain)</span>
+              <span className="font-semibold text-sm">层级路径</span>
               <span className="text-xs text-gray-400 ml-2">
                 按顶层至底层从上到下配置，由外键关系自动派生
               </span>
@@ -2784,7 +2368,7 @@ paths:
 
                   <div className="flex-1 grid grid-cols-12 gap-2 items-center">
                     <div className="col-span-4">
-                      <div className="text-[11px] text-gray-500 mb-0.5">选择实体:</div>
+                      <div className="text-xs text-gray-500 mb-0.5">选择实体:</div>
                       <Select
                         size="small"
                         className="w-full"
@@ -2808,7 +2392,7 @@ paths:
                     </div>
 
                     <div className="col-span-5">
-                      <div className="text-[11px] text-gray-500 mb-0.5">
+                      <div className="text-xs text-gray-500 mb-0.5">
                         {isRoot ? '层级关系:' : '关联上级外键属性:'}
                       </div>
                       {isRoot ? (
@@ -2825,7 +2409,7 @@ paths:
                           options={
                             domainAttrs.length > 0
                               ? domainAttrs.map((a) => ({
-                                  label: `${a.label} (${a.name}) ➔ ${a.domainEntity || '字典'}`,
+                                  label: `${a.label} (${a.name}) → ${a.domainEntity || '字典'}`,
                                   value: a.name,
                                 }))
                               : (selectedEntity?.attributes || []).map((a) => ({
@@ -2838,7 +2422,7 @@ paths:
                     </div>
 
                     <div className="col-span-3">
-                      <div className="text-[11px] text-gray-500 mb-0.5">展示标签:</div>
+                      <div className="text-xs text-gray-500 mb-0.5">展示标签:</div>
                       <Input
                         size="small"
                         value={lvl.displayName}
@@ -2886,7 +2470,7 @@ paths:
 
           {/* 实时链条预览 */}
           <div className="p-2 bg-blue-50/50 rounded border border-blue-100 flex items-center gap-1.5 flex-wrap">
-            <span className="text-xs text-blue-700 font-semibold mr-1">实时链条流向:</span>
+            <span className="text-xs text-blue-700 font-semibold mr-1">路径预览：</span>
             {dhLevels.map((lvl, idx) => (
               <React.Fragment key={idx}>
                 <Tag
@@ -2901,10 +2485,10 @@ paths:
                 >
                   {lvl.displayName || lvl.entityKey}
                   {lvl.foreignKeyAttr && (
-                    <span className="text-[10px] ml-1 opacity-70">({lvl.foreignKeyAttr})</span>
+                    <span className="text-xs ml-1 opacity-70">({lvl.foreignKeyAttr})</span>
                   )}
                 </Tag>
-                {idx < dhLevels.length - 1 && <span className="text-gray-400 font-bold text-xs">➔</span>}
+                {idx < dhLevels.length - 1 && <span className="text-gray-400 font-bold text-xs">→</span>}
               </React.Fragment>
             ))}
           </div>
@@ -2913,6 +2497,7 @@ paths:
 
       {/* ===================== 模态弹窗：预览派生层级树 ===================== */}
       <Modal
+        className="mdm-form-modal"
         title={
           <Space>
             <BranchesOutlined className="text-blue-600" />
@@ -2940,7 +2525,7 @@ paths:
                 {previewDh?.levels[previewDh.levels.length - 1]?.displayName || '末级'}
               </strong>
             </div>
-            <div className="text-[11px] text-gray-400">
+            <div className="text-xs text-gray-400">
               数据来源: 当前模型版本物理数据映射
             </div>
           </div>
@@ -2975,12 +2560,12 @@ paths:
                     key: `preview-${curLvl.entityKey}-${r.Code}`,
                     title: (
                       <Space size={6}>
-                        <Tag color={isLeaf ? 'purple' : 'cyan'} className="m-0 text-[10px] px-1 py-0">
+                        <Tag color={isLeaf ? 'purple' : 'cyan'} className="m-0 text-xs px-1 py-0">
                           {curLvl.displayName || curLvl.entityKey}
                         </Tag>
                         <span className="font-mono text-xs text-gray-500">{r.Code}</span>
                         <span className={isLeaf ? 'font-medium' : 'font-semibold'}>{r.Name}</span>
-                        {!isLeaf && <span className="text-[11px] text-gray-400">({children.length} 子级)</span>}
+                        {!isLeaf && <span className="text-xs text-gray-400">({children.length} 子级)</span>}
                       </Space>
                     ),
                     isLeaf,
@@ -2995,12 +2580,12 @@ paths:
                   key: `preview-${rootLvl.entityKey}-${rootRow.Code}`,
                   title: (
                     <Space size={6}>
-                      <Tag color="blue" className="m-0 text-[10px] px-1 py-0">
+                      <Tag color="blue" className="m-0 text-xs px-1 py-0">
                         {rootLvl.displayName || rootLvl.entityKey}
                       </Tag>
                       <span className="font-mono text-xs text-gray-500">{rootRow.Code}</span>
                       <span className="font-semibold text-gray-900">{rootRow.Name}</span>
-                      <span className="text-[11px] text-gray-400">({children.length} 子项)</span>
+                      <span className="text-xs text-gray-400">({children.length} 子项)</span>
                     </Space>
                   ),
                   children,

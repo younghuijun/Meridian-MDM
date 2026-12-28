@@ -28,6 +28,11 @@ export interface ModelMeta {
 }
 
 export type VersionStatus = 'Open' | 'Locked' | 'Committed';
+export const VERSION_STATUS_LABELS: Record<VersionStatus, string> = {
+  Open: '可编辑',
+  Locked: '已锁定',
+  Committed: '已封版',
+};
 
 export type VersionValidationStatus = 'New' | 'Succeeded' | 'Failed' | 'Awaiting Revalidation';
 

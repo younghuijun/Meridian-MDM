@@ -1,3 +1,4 @@
+import { StagingFeedback, StagingMember, StagingStatusFilter } from './StagingControls';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Alert,
@@ -22,8 +23,6 @@ import {
 import {
   CheckCircleOutlined,
   CopyOutlined,
-  DatabaseOutlined,
-  EditOutlined,
   SyncOutlined,
 } from '@ant-design/icons';
 import type {
@@ -52,6 +51,7 @@ const { Text } = Typography;
 interface StagingDetailDrawerProps {
   open: boolean;
   batch: ImportBatch | null;
+  readOnly: boolean;
   onClose: () => void;
   models: Record<string, ModelMeta>;
   dataMap: Record<ModelKey, Record<string, MemberRecord[]>>;
@@ -66,6 +66,7 @@ interface StagingDetailDrawerProps {
 export const StagingDetailDrawer: React.FC<StagingDetailDrawerProps> = ({
   open,
   batch,
+  readOnly,
   onClose,
   models,
   dataMap,
@@ -87,9 +88,13 @@ export const StagingDetailDrawer: React.FC<StagingDetailDrawerProps> = ({
   useEffect(() => {
     if (open && batch) {
       setRows(batch.stagingRows || []);
-      setStatusFilter('ALL');
     }
   }, [open, batch]);
+
+  useEffect(() => {
+    setStatusFilter('ALL');
+    setEditingRow(null);
+  }, [open, batch?.id]);
 
   if (!batch) return null;
 
@@ -123,7 +128,7 @@ export const StagingDetailDrawer: React.FC<StagingDetailDrawerProps> = ({
   };
 
   const revalidateAll = (sourceRows: StagingRow[]) => {
-    if (!modelMeta || !entityMeta) return sourceRows;
+    if (readOnly || !modelMeta || !entityMeta) return sourceRows;
     const res = validateStagingRows({
       rows: sourceRows,
       modelKey: modelMeta.key,
@@ -138,7 +143,7 @@ export const StagingDetailDrawer: React.FC<StagingDetailDrawerProps> = ({
   };
 
   const handleMergePending = () => {
-    if (!modelMeta || !entityMeta) return;
+    if (readOnly || !modelMeta || !entityMeta) return;
     const validated = revalidateAll(rows);
     const mergeRes = executeBatchMerge({
       batchId: batch.batchNo,
@@ -174,7 +179,7 @@ export const StagingDetailDrawer: React.FC<StagingDetailDrawerProps> = ({
   };
 
   const handleSaveEdit = async () => {
-    if (!editingRow) return;
+    if (readOnly || !editingRow) return;
     const vals = await editForm.validateFields();
     const { importType, ...rest } = vals;
     const next = rows.map((r) =>
@@ -195,7 +200,7 @@ export const StagingDetailDrawer: React.FC<StagingDetailDrawerProps> = ({
   };
 
   const filteredRows = rows.filter((r) => statusFilter === 'ALL' || r.importStatus === statusFilter);
-  const canMerge = rows.some(
+  const canMerge = !readOnly && rows.some(
     (r) => !r.manualSkipped && (r.importStatus === 'VALID' || r.importStatus === 'WARN' || r.importStatus === 'PENDING')
   );
 
@@ -205,24 +210,13 @@ export const StagingDetailDrawer: React.FC<StagingDetailDrawerProps> = ({
         width={980}
         open={open}
         onClose={onClose}
-        title={
-          <Space size={8}>
-            <DatabaseOutlined />
-            <span>暂存表明细</span>
-            <Tag color="cyan" className="font-mono">
-              {batch.stagingTableName}
-            </Tag>
-            <Tag color="geekblue" className="font-mono">
-              batch_id: {batch.batchNo}
-            </Tag>
-          </Space>
-        }
+        title={`暂存明细 · ${batch.batchNo}${readOnly ? "（只读）" : ""}`}
         extra={
           <Space>
             <Button
               size="small"
               icon={<SyncOutlined />}
-              disabled={rows.length === 0}
+              disabled={readOnly || rows.length === 0}
               onClick={() => {
                 revalidateAll(rows);
                 message.success('已完成业务规则重新预校验');
@@ -235,21 +229,21 @@ export const StagingDetailDrawer: React.FC<StagingDetailDrawerProps> = ({
               type="primary"
               icon={<CheckCircleOutlined />}
               disabled={!canMerge}
-              onClick={handleMergePending}
+              onClick={() => Modal.confirm({
+                title: `确认将批次 ${batch.batchNo} 的通过行入库？`,
+                content: '将重验整个批次，应用清洗结果，写入通过和含告警的记录。错误行和已跳过行不会写入。',
+                okText: '确认入库', cancelText: '取消', onOk: handleMergePending,
+              })}
             >
-              合并通过行入库
+              通过行入库
             </Button>
           </Space>
         }
       >
         <Descriptions size="small" bordered column={3} className="mb-3">
-          <Descriptions.Item label="batch_id">
-            <span className="font-mono font-semibold">{batch.batchNo}</span>
-          </Descriptions.Item>
+          <Descriptions.Item label="暂存表"><code>{batch.stagingTableName}</code></Descriptions.Item>
           <Descriptions.Item label="导入方式">
-            <Tag color={batch.importMethod === 'FILE' ? 'blue' : 'purple'}>
-              {batch.importMethod === 'FILE' ? '附件导入' : 'ETL 导入'}
-            </Tag>
+            {batch.importMethod === 'FILE' ? '附件' : 'ETL'} · {' '}
             <span className="text-xs text-gray-500">{batch.sourceSystem}</span>
           </Descriptions.Item>
           <Descriptions.Item label="批次状态">
@@ -260,7 +254,7 @@ export const StagingDetailDrawer: React.FC<StagingDetailDrawerProps> = ({
           <Descriptions.Item label="目标模型 / 实体">
             {batch.modelKey}.{batch.targetEntity}
           </Descriptions.Item>
-          <Descriptions.Item label="目标版本">{batch.versionName || 'VERSION_1'}</Descriptions.Item>
+          <Descriptions.Item label="目标版本">{batch.versionName || batch.versionId || '未指定'}</Descriptions.Item>
           <Descriptions.Item label="创建时间">{batch.createdAt}</Descriptions.Item>
         </Descriptions>
 
@@ -275,66 +269,40 @@ export const StagingDetailDrawer: React.FC<StagingDetailDrawerProps> = ({
                     <Alert
                       type="info"
                       showIcon
-                      message="该历史批次的暂存行已归档清理（共入库 "
+                      message="该批次的暂存行已归档"
                       description={`总计 ${batch.totalCount} 条记录，其中新增 ${batch.createCount ?? 0}、修改 ${batch.updateCount ?? 0}、软删除 ${batch.deleteCount ?? 0}。`}
                     />
                   ) : (
                     <>
-                      <div className="flex justify-between items-center mb-2">
-                        <Select
-                          size="small"
-                          style={{ width: 160 }}
-                          value={statusFilter}
-                          onChange={setStatusFilter}
-                          options={[
-                            { label: '全部状态', value: 'ALL' },
-                            { label: '阻断异常 (ERROR)', value: 'ERROR' },
-                            { label: '通过含告警 (WARN)', value: 'WARN' },
-                            { label: '校验通过 (VALID)', value: 'VALID' },
-                            { label: '已入库 (MERGED)', value: 'MERGED' },
-                            { label: '已跳过 (SKIPPED)', value: 'SKIPPED' },
-                          ]}
-                        />
-                        <Text type="secondary" className="text-xs">
-                          修改异常行后会自动按 L1 + L3 业务规则重验，无阻断后可点击右上角「合并通过行入库」
-                        </Text>
+                      <div className="flex flex-wrap justify-between items-center gap-2 mb-2">
+                        <StagingStatusFilter rows={rows} value={statusFilter} onChange={setStatusFilter} />
+                        <Text type="secondary" className="text-xs">{readOnly ? '版本只读或目标已移除，不能修改暂存数据。' : '修正后自动重新校验。'}</Text>
                       </div>
                       <Table<StagingRow>
                         size="small"
                         rowKey="id"
                         pagination={{ pageSize: 8 }}
-                        scroll={{ x: 860 }}
+                        scroll={{ x: 900 }}
+                        tableLayout="fixed"
                         dataSource={filteredRows}
                         columns={[
                           { title: '行号', dataIndex: 'rowNo', width: 52 },
                           {
-                            title: 'import_type',
+                            title: '操作类型',
                             dataIndex: 'importType',
                             width: 110,
-                            render: (t: ImportType) => (
-                              <Tag color={IMPORT_TYPE_META[t].color}>{IMPORT_TYPE_META[t].shortLabel}</Tag>
-                            ),
+                            render: (t: ImportType) => IMPORT_TYPE_META[t].shortLabel,
                           },
                           {
                             title: '判定动作',
                             dataIndex: 'resolvedAction',
                             width: 90,
-                            render: (act) =>
-                              act ? (
-                                <Tag color={RESOLVED_ACTION_META[act as keyof typeof RESOLVED_ACTION_META].color}>
-                                  {RESOLVED_ACTION_META[act as keyof typeof RESOLVED_ACTION_META].label}
-                                </Tag>
-                              ) : (
-                                '-'
-                              ),
+                            render: (act) => act ? RESOLVED_ACTION_META[act as keyof typeof RESOLVED_ACTION_META].label : '-',
                           },
                           {
-                            title: '编码 (Code)',
-                            dataIndex: 'code',
-                            width: 135,
-                            render: (v) => <span className="font-mono">{v || '(空)'}</span>,
+                            title: '名称 / 编码', key: 'member', width: 175,
+                            render: (_, r) => <StagingMember row={r} />,
                           },
-                          { title: '名称 (Name)', dataIndex: 'name', width: 155, ellipsis: true },
                           {
                             title: '状态',
                             dataIndex: 'importStatus',
@@ -346,30 +314,13 @@ export const StagingDetailDrawer: React.FC<StagingDetailDrawerProps> = ({
                             ),
                           },
                           {
-                            title: '错误 / 告警明细',
-                            key: 'err',
-                            render: (_, r) => (
-                              <div className="text-xs space-y-0.5">
-                                {r.errorMessages.map((m, i) => (
-                                  <div key={i} className="text-red-600">
-                                    • {m}
-                                  </div>
-                                ))}
-                                {r.warningMessages.map((m, i) => (
-                                  <div key={i} className="text-amber-600">
-                                    • [告警] {m}
-                                  </div>
-                                ))}
-                                {!r.errorMessages.length && !r.warningMessages.length && (
-                                  <span className="text-green-600">正常</span>
-                                )}
-                              </div>
-                            ),
+                            title: '问题与变更', key: 'feedback',
+                            render: (_, r) => <StagingFeedback row={r} />,
                           },
                           {
                             title: '操作',
                             key: 'op',
-                            width: 110,
+                            width: 134,
                             fixed: 'right',
                             render: (_, r) =>
                               r.importStatus === 'MERGED' ? (
@@ -379,9 +330,9 @@ export const StagingDetailDrawer: React.FC<StagingDetailDrawerProps> = ({
                               ) : (
                                 <Space size={4}>
                                   <Button
+                                    disabled={readOnly}
                                     size="small"
                                     type="link"
-                                    icon={<EditOutlined />}
                                     onClick={() => {
                                       setEditingRow(r);
                                       editForm.setFieldsValue({
@@ -395,6 +346,7 @@ export const StagingDetailDrawer: React.FC<StagingDetailDrawerProps> = ({
                                     修正
                                   </Button>
                                   <Checkbox
+                                    disabled={readOnly}
                                     checked={Boolean(r.manualSkipped)}
                                     onChange={(e) => {
                                       const next = rows.map((row) =>
@@ -411,7 +363,7 @@ export const StagingDetailDrawer: React.FC<StagingDetailDrawerProps> = ({
                                       revalidateAll(next);
                                     }}
                                   >
-                                    <span className="text-xs">跳过</span>
+                                    <span className="text-xs whitespace-nowrap">跳过</span>
                                   </Checkbox>
                                 </Space>
                               ),
@@ -425,7 +377,7 @@ export const StagingDetailDrawer: React.FC<StagingDetailDrawerProps> = ({
             },
             {
               key: 'ddl',
-              label: `暂存表 DDL (${batch.stagingTableName})`,
+              label: `暂存表 DDL`,
               children: entityMeta ? (
                 <div>
                   <div className="flex justify-end mb-2">
@@ -450,7 +402,7 @@ export const StagingDetailDrawer: React.FC<StagingDetailDrawerProps> = ({
             },
             {
               key: 'legend',
-              label: '状态与 import_type 说明',
+              label: '状态与操作类型',
               children: (
                 <div className="flex flex-col gap-3">
                   <Table
@@ -481,7 +433,7 @@ export const StagingDetailDrawer: React.FC<StagingDetailDrawerProps> = ({
                     dataSource={([0, 1, 2, 3] as ImportType[]).map((t) => IMPORT_TYPE_META[t])}
                     columns={[
                       {
-                        title: 'import_type',
+                        title: '操作类型',
                         dataIndex: 'code',
                         width: 120,
                         render: (c, r) => <Tag color={r.color}>{c}</Tag>,
@@ -498,7 +450,8 @@ export const StagingDetailDrawer: React.FC<StagingDetailDrawerProps> = ({
       </Drawer>
 
       <Modal
-        title={`在线修正暂存行 #${editingRow?.rowNo ?? ''}`}
+        className="mdm-form-modal"
+        title={`修正第 ${editingRow?.rowNo} 行`}
         open={Boolean(editingRow)}
         onCancel={() => setEditingRow(null)}
         onOk={handleSaveEdit}

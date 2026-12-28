@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { EntityDirectory, MoreActions } from './WorkControls';
 import {
   Alert,
   Badge,
@@ -8,7 +9,6 @@ import {
   Descriptions,
   Divider,
   Drawer,
-  Dropdown,
   Form,
   Input,
   InputNumber,
@@ -37,7 +37,6 @@ import {
   CheckCircleOutlined,
   CloseOutlined,
   CommentOutlined,
-  DatabaseOutlined,
   DeleteOutlined,
   DownloadOutlined,
   EditOutlined,
@@ -67,7 +66,6 @@ import type {
   AttributeDef,
   AuditLogItem,
   BusinessRule,
-  DerivedHierarchyDef,
   MdsCollectionDef,
   MdsCollectionMember,
   MemberRecord,
@@ -507,31 +505,42 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
   const modelMeta = (models && models[modelKey]) || MODEL_META[modelKey] || (models && Object.values(models)[0]) || MODEL_META.Product;
   const defaultEntity = modelMeta?.entities?.[0]?.key || 'Product';
   const [selectedEntityKey, setSelectedEntityKey] = useState<string>(defaultEntity);
-  const activeEntityKey = modelMeta.entities.some((e) => e.key === selectedEntityKey)
-    ? selectedEntityKey
-    : defaultEntity;
-  const activeEntity = modelMeta.entities.find((e) => e.key === activeEntityKey) || modelMeta.entities[0];
+  const [viewMode, setViewMode] = useState<'grid' | 'derived' | 'collection'>('grid');
+  const availableHierarchies = modelMeta.derivedHierarchies || [];
+  const [selectedDhId, setSelectedDhId] = useState<string>(
+    availableHierarchies[0]?.id || ''
+  );
+  const activeDh = availableHierarchies.find((h) => h.id === selectedDhId) || availableHierarchies[0];
+  // 层级表、权限、抽屉及导出共用末级实体；切回列表时恢复目录选择。
+  const targetKey = viewMode === 'derived'
+    ? activeDh?.levels[activeDh.levels.length - 1]?.entityKey ?? selectedEntityKey
+    : selectedEntityKey;
+  const activeEntity = modelMeta.entities.find((e) => e.key === targetKey) || modelMeta.entities[0];
 
   const roleEntityAccess = currentRole?.entityPerms?.[activeEntity.key]?.access;
   const roleIsReadOnly = Boolean(
     currentRole &&
       currentRole.code !== 'ROLE_SUPER_ADMIN' &&
-      (roleEntityAccess === 'READ_ONLY' || !currentRole.buttonPerms.includes('edit'))
+      ((roleEntityAccess && roleEntityAccess !== 'READ_WRITE') || !currentRole.buttonPerms.includes('edit'))
   );
   const isReadOnly = currentVersion.status !== 'Open' || roleIsReadOnly;
+  const canOperate = (permission: string) =>
+    !currentRole || currentRole.code === 'ROLE_SUPER_ADMIN' || currentRole.buttonPerms.includes(permission);
+  const canDelete = !isReadOnly && canOperate('delete');
   const readOnlyReason =
     currentVersion.status === 'Locked'
-      ? '当前版本已锁定 (Locked)，仅允许查看与审计'
+      ? '版本已锁定，仅可查看与审计。'
       : currentVersion.status === 'Committed'
-        ? '当前版本已封版归档 (Committed)，永久只读不可修改'
-        : `当前角色「${currentRole?.name || '只读角色'}」对该实体仅具只读权限`;
+        ? '版本已封版，永久只读。'
+        : `当前角色「${currentRole?.name.split(' (')[0] || '只读角色'}」对该实体无写入权限。`;
 
   // 记录单次明文揭秘状态: key = `${entityKey}:${memberCode}:${attrName}`
   const [revealedCells, setRevealedCells] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     setRevealedCells({});
-  }, [currentRole?.id, modelKey, activeEntity.key]);
+    setSelectedRowKeys([]);
+  }, [currentUser?.id, currentRole?.id, currentVersion.id, modelKey, activeEntity.key]);
 
   const canRevealPlain = canRoleRevealField(currentRole);
 
@@ -569,7 +578,6 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
     message.info(`已单次揭秘「${memberCode}.${attr.label}」，访问行为已记入安全审计日志`);
   };
 
-  const [viewMode, setViewMode] = useState<'grid' | 'derived' | 'collection'>('grid');
   const [siderCollapsed, setSiderCollapsed] = useState(false);
   const [searchText, setSearchText] = useState('');
   const [validationFilter, setValidationFilter] = useState<string>('ALL');
@@ -580,10 +588,6 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
   const [refreshing, setRefreshing] = useState(false);
 
   // 派生层级交互状态
-  const availableHierarchies = modelMeta.derivedHierarchies || [];
-  const [selectedDhId, setSelectedDhId] = useState<string>(
-    availableHierarchies[0]?.id || ''
-  );
   const [selectedDhNode, setSelectedDhNode] = useState<{
     key: string;
     level?: number;
@@ -635,18 +639,18 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
   const [saving, setSaving] = useState(false);
   const [form] = Form.useForm();
 
-  const [collectionFilter, setCollectionFilter] = useState<string>('ALL');
-
   // 高级筛选状态
   const [advFilterOpen, setAdvFilterOpen] = useState(false);
 
   // 响应外部校验报告的下钻定位请求（切换实体 / 过滤失败状态 / 打开指定成员问题明细）
   useEffect(() => {
     if (!explorerFocusRequest) return;
-    if (explorerFocusRequest.entityKey) {
+    // 等目标实体和权限切换完毕，再按与表格相同的脱敏规则初始化抽屉。
+    if (viewMode !== 'grid' || selectedEntityKey !== explorerFocusRequest.entityKey) {
+      setViewMode('grid');
       setSelectedEntityKey(explorerFocusRequest.entityKey);
+      return;
     }
-    setViewMode('grid');
     setShowDeleted(false);
     setSelectedRowKeys([]);
     if (explorerFocusRequest.validationFilter) {
@@ -656,41 +660,19 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
       setSearchText(explorerFocusRequest.memberCode);
       const targetList = dataMap[modelKey]?.[explorerFocusRequest.entityKey] || [];
       const found = targetList.find((m) => m.Code === explorerFocusRequest.memberCode);
-      if (found) {
-        setDrawerMode(isReadOnly ? 'view' : 'edit');
-        setDrawerTab('issues');
-        setPendingIssues(null);
-        setLastAutoFillChanges([]);
-        setEditingRecord(found);
-        form.setFieldsValue(found);
-        setDrawerOpen(true);
-      }
+      if (found) openDrawer(isReadOnly ? 'view' : 'edit', found, 'issues');
     } else {
       setSearchText('');
     }
     onConsumeFocusRequest?.();
-  }, [explorerFocusRequest]);
+  }, [explorerFocusRequest, viewMode, selectedEntityKey]);
   const [advFilterLogic, setAdvFilterLogic] = useState<'AND' | 'OR'>('AND');
   const [advConditions, setAdvConditions] = useState<AdvFilterCondition[]>([]);
 
   const allRecords = dataMap[modelKey]?.[activeEntity.key] || [];
 
-  // 当前选中视图所对应的目标实体（成员列表为当前实体，层级视图为末级实体）
-  const activeDh =
-    availableHierarchies.find((h) => h.id === selectedDhId) ||
-    availableHierarchies[0] ||
-    null;
-
-  const dhLeafEntityKey =
-    activeDh?.levels?.[activeDh.levels.length - 1]?.entityKey || activeEntity.key;
-  const dhLeafEntity =
-    modelMeta.entities.find((e) => e.key === dhLeafEntityKey) || activeEntity;
-  const dhLeafAllRecords = dataMap[modelKey]?.[dhLeafEntityKey] || [];
-
-  const filterTargetEntity = viewMode === 'derived' ? dhLeafEntity : activeEntity;
-
   const filterFieldMetas: FilterFieldMeta[] = useMemo(() => {
-    const attrFields: FilterFieldMeta[] = (filterTargetEntity.attributes || []).map((a) => {
+    const attrFields: FilterFieldMeta[] = (activeEntity.attributes || []).map((a) => {
       let fieldType: AdvFilterFieldType = 'text';
       if (a.kind === 'domain') fieldType = 'domain';
       else if (a.dataType === 'Number') fieldType = 'number';
@@ -724,7 +706,7 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
       },
     ];
     return [...attrFields, ...sysFields];
-  }, [filterTargetEntity]);
+  }, [activeEntity]);
 
   const filterFieldMetaMap = useMemo(() => {
     const map: Record<string, FilterFieldMeta> = {};
@@ -736,7 +718,8 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
 
   useEffect(() => {
     setAdvConditions([]);
-  }, [modelKey, filterTargetEntity.key]);
+    setHiddenCols(['$MemberMuid$']);
+  }, [modelKey, activeEntity.key]);
 
   const activeAdvConditions = useMemo(
     () => advConditions.filter((c) => isConditionActive(c)),
@@ -791,9 +774,18 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
     setAdvConditions((prev) => prev.filter((c) => c.id !== id));
   };
 
+  useEffect(() => {
+    setSelectedRowKeys([]);
+  }, [viewMode, showDeleted, searchText, validationFilter, activeStatusFilter, advConditions, advFilterLogic]);
+
   const filteredRecords = useMemo(() => {
     return allRecords.filter((rec) => {
       if (showDeleted ? !rec.isDeleted : rec.isDeleted) return false;
+      if (viewMode === 'derived' && selectedDhNode) {
+        if (selectedDhNode.isLeaf && selectedDhNode.code) {
+          if (rec.Code !== selectedDhNode.code) return false;
+        } else if (selectedDhNode.leafCodes && !selectedDhNode.leafCodes.includes(rec.Code)) return false;
+      }
       if (validationFilter !== 'ALL' && rec.$ValidationStatus$ !== validationFilter) return false;
       if (activeStatusFilter === 'ACTIVE' && rec.active_status === false) return false;
       if (activeStatusFilter === 'INACTIVE' && rec.active_status !== false) return false;
@@ -813,6 +805,8 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
     });
   }, [
     allRecords,
+    viewMode,
+    selectedDhNode,
     showDeleted,
     validationFilter,
     activeStatusFilter,
@@ -821,84 +815,6 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
     advFilterLogic,
     filterFieldMetaMap,
   ]);
-
-  const entityTreeData: DataNode[] = useMemo(() => {
-    const mainEntities = modelMeta.entities.filter((e) => e.entityType === 'Main');
-    const extendEntities = modelMeta.entities.filter((e) => e.entityType === 'Extend');
-    const domainEntities = modelMeta.entities.filter((e) => e.entityType === 'Domain');
-
-    const treeGroups: DataNode[] = [
-      {
-        key: 'group-main',
-        title: (
-          <span className="font-semibold text-xs uppercase tracking-wider text-gray-500">
-            核心主实体 ({mainEntities.length})
-          </span>
-        ),
-        selectable: false,
-        children: mainEntities.map((e) => ({
-          key: e.key,
-          title: (
-            <div className="flex items-center justify-between pr-1">
-              <span className="truncate">{e.cnName.split(' (')[0]}</span>
-              <Tag className="m-0 text-[10px] px-1 py-0 leading-[16px]" color="blue">
-                主要
-              </Tag>
-            </div>
-          ),
-          icon: <DatabaseOutlined />,
-        })),
-      },
-    ];
-
-    if (extendEntities.length > 0) {
-      treeGroups.push({
-        key: 'group-extend',
-        title: (
-          <span className="font-semibold text-xs uppercase tracking-wider text-gray-500">
-            扩展实体 ({extendEntities.length})
-          </span>
-        ),
-        selectable: false,
-        children: extendEntities.map((e) => ({
-          key: e.key,
-          title: (
-            <div className="flex items-center justify-between pr-1">
-              <span className="truncate">{e.cnName.split(' (')[0]}</span>
-              <Tag className="m-0 text-[10px] px-1 py-0 leading-[16px]" color="purple">
-                扩展
-              </Tag>
-            </div>
-          ),
-          icon: <BranchesOutlined />,
-        })),
-      });
-    }
-
-    treeGroups.push({
-      key: 'group-domain',
-      title: (
-        <span className="font-semibold text-xs uppercase tracking-wider text-gray-500">
-          域引用 ({domainEntities.length})
-        </span>
-      ),
-      selectable: false,
-      children: domainEntities.map((e) => ({
-        key: e.key,
-        title: (
-          <div className="flex items-center justify-between pr-1">
-            <span className="truncate">{e.cnName.split(' (')[0]}</span>
-            <Tag className="m-0 text-[10px] px-1 py-0 leading-[16px]">
-              字典
-            </Tag>
-          </div>
-        ),
-        icon: <TableOutlined />,
-      })),
-    });
-
-    return treeGroups;
-  }, [modelMeta, dataMap, modelKey]);
 
   // 通用多级派生层级树生成算法 (遵循 MDS 规范)
   const derivedTreeData: DataNode[] = useMemo(() => {
@@ -934,13 +850,9 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
           return {
             key: `node-${curLvl.entityKey}-${r.Code}`,
             title: (
-              <Space size={4}>
-                <Tag color="purple" className="m-0 text-[10px] px-1 py-0">
-                  {curLvl.displayName || curLvl.entityKey}
-                </Tag>
-                <span className="font-mono text-xs text-gray-500">{r.Code}</span>
-                <span className="font-medium text-xs">{r.Name}</span>
-              </Space>
+              <span className="block truncate font-mono text-xs" title={`${r.Code} · ${r.Name}`}>
+                {r.Code} · {r.Name}
+              </span>
             ),
             isLeaf: true,
             code: r.Code,
@@ -957,14 +869,9 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
         return {
           key: `node-${curLvl.entityKey}-${r.Code}`,
           title: (
-            <Space size={4}>
-              <Tag color="cyan" className="m-0 text-[10px] px-1 py-0">
-                {curLvl.displayName || curLvl.entityKey}
-              </Tag>
-              <span className="font-mono text-xs text-gray-500">{r.Code}</span>
-              <span className="font-semibold text-xs text-gray-800">{r.Name}</span>
-              <span className="text-[10px] text-gray-400">({sub.leafCodes.length})</span>
-            </Space>
+            <span className="block truncate text-xs" title={`${curLvl.displayName || curLvl.entityKey} · ${r.Code} · ${r.Name}`}>
+              {r.Name} ({sub.leafCodes.length})
+            </span>
           ),
           children: sub.nodes,
           code: r.Code,
@@ -983,14 +890,9 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
       return {
         key: `node-${rootLvl.entityKey}-${rootRow.Code}`,
         title: (
-          <Space size={4}>
-            <Tag color="blue" className="m-0 text-[10px] px-1 py-0">
-              {rootLvl.displayName || rootLvl.entityKey}
-            </Tag>
-            <span className="font-mono text-xs text-gray-500">{rootRow.Code}</span>
-            <span className="font-semibold text-xs text-gray-900">{rootRow.Name}</span>
-            <span className="text-[10px] text-gray-400">({sub.leafCodes.length} 成员)</span>
-          </Space>
+          <span className="block truncate text-xs font-medium" title={`${rootLvl.displayName || rootLvl.entityKey} · ${rootRow.Code} · ${rootRow.Name}`}>
+            {rootRow.Name} ({sub.leafCodes.length})
+          </span>
         ),
         children: sub.nodes,
         code: rootRow.Code,
@@ -1009,7 +911,7 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
     record?: MemberRecord,
     tab: 'form' | 'issues' | 'annotations' | 'history' = 'form'
   ) => {
-    setDrawerMode(mode);
+    setDrawerMode(record?.isDeleted ? 'view' : mode);
     setDrawerTab(tab);
     setPendingIssues(null);
     setLastAutoFillChanges([]);
@@ -1258,6 +1160,7 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
         },
       ],
     });
+    setSelectedRowKeys((keys) => keys.filter((key) => key !== record.$MemberMuid$));
     message.success(restore ? `已恢复成员 ${record.Code}` : `已软删除成员 ${record.Code}`);
   };
 
@@ -1317,7 +1220,7 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
       });
       message.success(`已导出 ${rowsToExport.length} 条数据（${maskedAttrSet.size} 个敏感列已按当前角色自动脱敏）`);
     } else {
-      message.success(`已导出 ${rowsToExport.length} 条 ${activeEntity.key} 数据`);
+      message.success(`已导出 ${rowsToExport.length} 条记录`);
     }
   };
 
@@ -1574,7 +1477,7 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
 
     let plainNode: React.ReactNode;
     if (attr.kind === 'domain') {
-      plainNode = <Tag className="m-0">{String(val)}</Tag>;
+      plainNode = <span title={String(val)}>{String(val)}</span>;
     } else if (attr.dataType === 'Number') {
       const formatted = formatNumberValue(val, attr.precision ?? 2, attr.numberMask);
       plainNode = <span className="font-mono">{formatted}</span>;
@@ -1621,11 +1524,11 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
         <span>{attr.label}</span>
         {attr.encrypted && (
           <Tooltip title="AES-256-GCM 密文存储 + 盲索引列">
-            <LockOutlined className="text-purple-600 text-[11px]" />
+            <LockOutlined className="text-purple-600 text-xs" />
           </Tooltip>
         )}
         {isMasked && (
-          <Tag color="magenta" className="m-0 text-[10px] px-1 leading-tight">
+          <Tag color="magenta" className="m-0 text-xs px-1 leading-tight">
             脱敏
           </Tag>
         )}
@@ -1634,33 +1537,34 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
   };
 
   const columns: ColumnsType<MemberRecord> = useMemo(() => {
+    const compact = viewMode === 'derived';
     const baseCols: ColumnsType<MemberRecord> = [
       {
-        title: '编码 (Code)',
+        title: '编码',
         dataIndex: 'Code',
         key: 'Code',
-        width: 130,
+        width: compact ? 114 : 130,
         fixed: 'left',
         sorter: (a, b) => String(a.Code).localeCompare(String(b.Code)),
         render: (val, rec) => (
-          <Tooltip title={`名称: ${rec.Name || '-'}`}>
-            <Space size={4}>
+          <Tooltip title={`${rec.Code} · ${rec.Name || '-'}`}>
+            <div className="flex items-center gap-1">
               <a
-                className="font-mono font-semibold"
+                className="font-mono truncate"
                 onClick={() => openDrawer(isReadOnly ? 'view' : 'edit', rec, 'form')}
               >
                 {val}
               </a>
-              {rec.memberType === 'Consolidated' && <Tag color="purple" className="m-0 text-[10px]">父</Tag>}
-            </Space>
+              {rec.memberType === 'Consolidated' && <Tag color="purple" className="m-0 text-xs">父</Tag>}
+            </div>
           </Tooltip>
         ),
       },
       {
-        title: '名称 (Name)',
+        title: '名称',
         dataIndex: 'Name',
         key: 'Name',
-        width: 190,
+        width: compact ? 145 : 190,
         ellipsis: true,
         sorter: (a, b) => String(a.Name).localeCompare(String(b.Name)),
       },
@@ -1668,28 +1572,30 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
         title: '校验状态',
         dataIndex: '$ValidationStatus$',
         key: '$ValidationStatus$',
-        width: 150,
+        width: compact ? 105 : 118,
         render: (val: string, rec: MemberRecord) => {
           const issues: ValidationIssue[] = rec.$ValidationIssues$ || [];
-          if (val === '验证成功') {
-            return (
-              <Tag
-                icon={<CheckCircleOutlined />}
-                color="success"
-                className="cursor-pointer"
-                onClick={() => openDrawer(isReadOnly ? 'view' : 'edit', rec, 'issues')}
-              >
-                验证成功
-              </Tag>
-            );
-          }
           const isFailed = val === '校验失败';
+          const hasWarning = val === '存在业务规则告警';
+          const label = isFailed ? '失败' : hasWarning ? '告警' : val === '验证成功' ? '通过' : val || '待校验';
+          const status = (
+            <button
+              type="button"
+              className="mdm-inline-action inline-flex items-center gap-1 whitespace-nowrap hover:underline"
+              style={{ color: isFailed ? 'var(--mdm-error)' : hasWarning ? 'var(--mdm-warning)' : 'var(--mdm-text-secondary)' }}
+              onClick={() => openDrawer(isReadOnly ? 'view' : 'edit', rec, 'issues')}
+            >
+              {isFailed || hasWarning ? <ExclamationCircleOutlined /> : val === '验证成功' && <CheckCircleOutlined />}
+              {label}{issues.length > 0 && ` (${issues.length})`}
+            </button>
+          );
+          if (!isFailed && !hasWarning) return status;
           const popoverContent = (
             <div className="max-w-xs text-xs">
               <div className="font-semibold mb-1 text-gray-800">
                 {issues.length > 0
                   ? `未通过的业务规则 (${issues.length}条)：`
-                  : '历史校验异常状态（点击立即重验获取最新明细）：'}
+                  : '暂无问题明细'}
               </div>
               {issues.length > 0 && (
                 <div className="flex flex-col gap-1 max-h-48 overflow-y-auto">
@@ -1698,21 +1604,21 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
                       <div className="flex items-center gap-1 font-medium">
                         <Tag
                           color={iss.severity === 'BLOCK' ? 'red' : 'warning'}
-                          className="m-0 text-[10px] leading-3 px-1"
+                          className="m-0 text-xs leading-3 px-1"
                         >
                           {iss.severity}
                         </Tag>
                         {iss.dimension && DIMENSION_META[iss.dimension] && (
                           <Tag
                             color={DIMENSION_META[iss.dimension].color}
-                            className="m-0 text-[10px] leading-3 px-1"
+                            className="m-0 text-xs leading-3 px-1"
                           >
                             {DIMENSION_META[iss.dimension].shortLabel}
                           </Tag>
                         )}
                         <span className="truncate">{iss.ruleName}</span>
                       </div>
-                      <div className="text-[11px] text-gray-600 mt-0.5">{iss.message}</div>
+                      <div className="text-xs text-gray-600 mt-0.5">{iss.message}</div>
                     </div>
                   ))}
                 </div>
@@ -1724,39 +1630,23 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
                   className="p-0 text-xs"
                   onClick={() => openDrawer(isReadOnly ? 'view' : 'edit', rec, 'issues')}
                 >
-                  查看问题明细与重验 &gt;
+                  查看问题明细
                 </Button>
               </div>
             </div>
           );
 
-          return (
-            <Popover content={popoverContent} title={null} trigger="hover">
-              <Tag
-                icon={<ExclamationCircleOutlined />}
-                color={isFailed ? 'error' : 'warning'}
-                className="cursor-pointer font-medium"
-                onClick={() => openDrawer(isReadOnly ? 'view' : 'edit', rec, 'issues')}
-              >
-                {isFailed
-                  ? issues.length > 0
-                    ? `校验失败 (${issues.length})`
-                    : '校验失败'
-                  : issues.length > 0
-                    ? `规则告警 (${issues.length})`
-                    : '存在业务规则告警'}
-              </Tag>
-            </Popover>
-          );
+          return <Popover content={popoverContent}>{status}</Popover>;
         },
       },
       {
         title: '启停状态',
         dataIndex: 'active_status',
         key: 'active_status',
-        width: 95,
+        width: 86,
         render: (val: boolean, rec: MemberRecord) => (
           <Switch
+            className="mdm-status-switch"
             size="small"
             checked={val !== false}
             checkedChildren="启用"
@@ -1769,8 +1659,9 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
     ];
 
     const attrCols: ColumnsType<MemberRecord> = activeEntity.attributes
-      .filter((a) => a.name !== 'Code' && a.name !== 'Name' && !hiddenCols.includes(a.name))
+      .filter((a) => a.name !== 'Code' && a.name !== 'Name')
       .slice(0, 15)
+      .filter((a) => !hiddenCols.includes(a.name))
       .map((attr) => ({
         title: renderAttrTitle(activeEntity.key, attr),
         dataIndex: attr.name,
@@ -1805,212 +1696,43 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
       title: '操作',
       key: 'actions',
       fixed: 'right',
-      width: 165,
+      width: 108,
       render: (_, rec) => {
-        const annCount = annotations.filter((a) => a.memberCode === rec.Code).length;
+        const count = annotations.filter((a) => a.memberCode === rec.Code).length;
+        const mode = isReadOnly || rec.isDeleted ? 'view' : 'edit';
         return (
           <Space size={4}>
-            <Tooltip title={isReadOnly ? '查看详情' : '编辑成员'}>
-              <Button
-                type="text"
-                size="small"
-                icon={isReadOnly ? <EyeOutlined /> : <EditOutlined />}
-                onClick={() => openDrawer(isReadOnly ? 'view' : 'edit', rec, 'form')}
-              />
-            </Tooltip>
-            <Tooltip title="成员批注">
-              <Badge count={annCount} size="small" offset={[-2, 2]}>
-                <Button
-                  type="text"
-                  size="small"
-                  icon={<CommentOutlined />}
-                  onClick={() => openDrawer(isReadOnly ? 'view' : 'edit', rec, 'annotations')}
-                />
-              </Badge>
-            </Tooltip>
-            <Tooltip title="变更审计 Diff">
-              <Button
-                type="text"
-                size="small"
-                icon={<HistoryOutlined />}
-                onClick={() => openDrawer(isReadOnly ? 'view' : 'edit', rec, 'history')}
-              />
-            </Tooltip>
-            {!rec.isDeleted ? (
-              <Tooltip title={isReadOnly ? readOnlyReason : '软删除 (归档)'}>
-                <Button
-                  type="text"
-                  size="small"
-                  danger
-                  disabled={isReadOnly}
-                  icon={<DeleteOutlined />}
-                  onClick={() => handleSoftDelete(rec, false)}
-                />
-              </Tooltip>
-            ) : (
-              <Tooltip title={isReadOnly ? readOnlyReason : '恢复成员'}>
-                <Button
-                  type="text"
-                  size="small"
-                  disabled={isReadOnly}
-                  icon={<UndoOutlined />}
-                  onClick={() => handleSoftDelete(rec, true)}
-                />
-              </Tooltip>
-            )}
+            <Button size="small" type="link" onClick={() => openDrawer(mode, rec, 'form')}>
+              {mode === 'view' ? '查看' : '编辑'}
+            </Button>
+            <MoreActions
+              items={[
+                { key: 'annotations', icon: <CommentOutlined />, label: `成员批注 (${count})`,
+                  onClick: () => openDrawer(mode, rec, 'annotations') },
+                { key: 'history', icon: <HistoryOutlined />, label: '变更历史',
+                  onClick: () => openDrawer(mode, rec, 'history') },
+                { type: 'divider' },
+                { key: 'delete', disabled: !canDelete, danger: !rec.isDeleted,
+                  icon: rec.isDeleted ? <UndoOutlined /> : <DeleteOutlined />,
+                  label: rec.isDeleted ? '恢复成员' : '删除成员',
+                  onClick: () => {
+                    if (rec.isDeleted) return handleSoftDelete(rec, true);
+                    Modal.confirm({
+                      title: `删除成员 ${rec.Code}？`,
+                      content: '该成员将从正常列表移除，可在「仅看已删除」中恢复。',
+                      okText: '删除', cancelText: '取消', okButtonProps: { danger: true },
+                      onOk: () => handleSoftDelete(rec),
+                    });
+                  } },
+              ]}
+            />
           </Space>
         );
       },
     };
 
     return [...baseCols, ...attrCols, ...sysCols, actionCol];
-  }, [activeEntity, hiddenCols, isReadOnly, annotations, allRecords, currentRole, revealedCells, canRevealPlain]);
-
-  // 层级视图模式下：右侧表格记录与列定义 (绑定当前派生层级的末级实体 dhLeafEntity)
-  const dhFilteredRecords = useMemo(() => {
-    return dhLeafAllRecords.filter((rec) => {
-      if (showDeleted ? !rec.isDeleted : rec.isDeleted) return false;
-      if (validationFilter !== 'ALL' && rec.$ValidationStatus$ !== validationFilter) return false;
-      if (activeStatusFilter === 'ACTIVE' && rec.active_status === false) return false;
-      if (activeStatusFilter === 'INACTIVE' && rec.active_status !== false) return false;
-      if (searchText.trim()) {
-        const q = searchText.trim().toLowerCase();
-        const match = Object.values(rec).some(
-          (v) => v !== null && v !== undefined && String(v).toLowerCase().includes(q)
-        );
-        if (!match) return false;
-      }
-      if (activeAdvConditions.length > 0) {
-        const advMatch =
-          advFilterLogic === 'AND'
-            ? activeAdvConditions.every((c) => matchAdvCondition(rec, c, filterFieldMetaMap[c.field]))
-            : activeAdvConditions.some((c) => matchAdvCondition(rec, c, filterFieldMetaMap[c.field]));
-        if (!advMatch) return false;
-      }
-      if (selectedDhNode) {
-        if (selectedDhNode.isLeaf && selectedDhNode.code) {
-          return rec.Code === selectedDhNode.code;
-        }
-        if (selectedDhNode.leafCodes && selectedDhNode.leafCodes.length > 0) {
-          return selectedDhNode.leafCodes.includes(rec.Code);
-        }
-      }
-      return true;
-    });
-  }, [
-    dhLeafAllRecords,
-    showDeleted,
-    validationFilter,
-    activeStatusFilter,
-    searchText,
-    activeAdvConditions,
-    advFilterLogic,
-    filterFieldMetaMap,
-    selectedDhNode,
-  ]);
-
-  const dhColumns: ColumnsType<MemberRecord> = useMemo(() => {
-    const baseCols: ColumnsType<MemberRecord> = [
-      {
-        title: '编码 (Code)',
-        dataIndex: 'Code',
-        key: 'Code',
-        width: 130,
-        fixed: 'left',
-        sorter: (a, b) => String(a.Code).localeCompare(String(b.Code)),
-        render: (val, rec) => (
-          <Tooltip title={`名称: ${rec.Name || '-'}`}>
-            <a
-              className="font-mono font-semibold"
-              onClick={() => openDrawer(isReadOnly ? 'view' : 'edit', rec, 'form')}
-            >
-              {val}
-            </a>
-          </Tooltip>
-        ),
-      },
-      {
-        title: '名称 (Name)',
-        dataIndex: 'Name',
-        key: 'Name',
-        width: 190,
-        ellipsis: true,
-        sorter: (a, b) => String(a.Name).localeCompare(String(b.Name)),
-      },
-      {
-        title: '校验状态',
-        dataIndex: '$ValidationStatus$',
-        key: '$ValidationStatus$',
-        width: 110,
-        render: (val: string) => {
-          if (val === '验证成功')
-            return (
-              <Tag icon={<CheckCircleOutlined />} color="success">
-                验证成功
-              </Tag>
-            );
-          return (
-            <Tag color="warning" icon={<ExclamationCircleOutlined />}>
-              {val || '待校验'}
-            </Tag>
-          );
-        },
-      },
-    ];
-
-    const attrCols: ColumnsType<MemberRecord> = (dhLeafEntity.attributes || [])
-      .filter((a) => a.name !== 'Code' && a.name !== 'Name')
-      .slice(0, 10)
-      .map((attr) => ({
-        title: renderAttrTitle(dhLeafEntity.key, attr),
-        dataIndex: attr.name,
-        key: attr.name,
-        width: attr.displayWidth
-          ? attr.displayWidth <= 100
-            ? attr.displayWidth * 2.5
-            : attr.displayWidth
-          : 160,
-        ellipsis: true,
-        render: (val, rec) => renderAttrCellValue(dhLeafEntity.key, attr, val, rec),
-      }));
-
-    const actionCol: ColumnsType<MemberRecord>[number] = {
-      title: '操作',
-      key: 'actions',
-      fixed: 'right',
-      width: 120,
-      render: (_, rec) => (
-        <Space size={4}>
-          <Tooltip title={isReadOnly ? '查看详情' : '编辑成员'}>
-            <Button
-              type="text"
-              size="small"
-              icon={isReadOnly ? <EyeOutlined /> : <EditOutlined />}
-              onClick={() => openDrawer(isReadOnly ? 'view' : 'edit', rec, 'form')}
-            />
-          </Tooltip>
-          <Tooltip title="成员批注">
-            <Button
-              type="text"
-              size="small"
-              icon={<CommentOutlined />}
-              onClick={() => openDrawer(isReadOnly ? 'view' : 'edit', rec, 'annotations')}
-            />
-          </Tooltip>
-          <Tooltip title="变更审计">
-            <Button
-              type="text"
-              size="small"
-              icon={<HistoryOutlined />}
-              onClick={() => openDrawer(isReadOnly ? 'view' : 'edit', rec, 'history')}
-            />
-          </Tooltip>
-        </Space>
-      ),
-    };
-
-    return [...baseCols, ...attrCols, actionCol];
-  }, [dhLeafEntity, isReadOnly, currentRole, revealedCells, canRevealPlain]);
+  }, [activeEntity, hiddenCols, isReadOnly, annotations, allRecords, currentRole, revealedCells, canRevealPlain, modelKey, viewMode, canDelete]);
 
   const renderFormField = (attr: AttributeDef) => {
     const isMasked =
@@ -2173,20 +1895,6 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
     ? transactions.filter((t) => t.memberCode === editingRecord.Code)
     : [];
 
-  const collectionGroups = useMemo(() => {
-    const recs = allRecords.filter((r) => !r.isDeleted);
-    if (modelKey === 'Product') {
-      return [
-        { key: 'hot', name: '2026 核心备货目录 (安全库存 ≥ 500)', tag: '供应链重点', items: recs.filter((r) => Number(r.SafetyStockLevel) >= 500).slice(0, 12) },
-        { key: 'warn', name: '待治理告警产品集合', tag: '质量治理', items: recs.filter((r) => r.$ValidationStatus$ !== '验证成功') },
-      ];
-    }
-    return [
-      { key: 'cash', name: '司库重点监控现金科目集合', tag: '财务合规', items: recs.filter((r) => String(r.ChartOfAccountsType).includes('Cash')).slice(0, 12) },
-      { key: 'bs', name: '资产负债表核心科目集合', tag: '合并报表', items: recs.filter((r) => String(r.AccountType).includes('Balance Sheet')).slice(0, 12) },
-    ];
-  }, [allRecords, modelKey]);
-
   return (
     <div className="flex gap-3 h-full overflow-hidden">
       {/* 左侧实体目录树 (支持一键折叠/展开) */}
@@ -2201,12 +1909,7 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
           } border-b border-gray-100`}
         >
           {!siderCollapsed && (
-            <div className="flex items-center gap-1.5 overflow-hidden">
-              <span className="font-semibold text-sm truncate">实体目录</span>
-              <Tag color={isReadOnly ? 'orange' : 'green'} className="m-0 text-[10px]">
-                {currentVersion.status}
-              </Tag>
-            </div>
+            <span className="font-semibold text-sm truncate">实体目录</span>
           )}
           <Tooltip title={siderCollapsed ? '展开实体目录' : '收起实体目录'}>
             <Button
@@ -2221,16 +1924,13 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
 
         {!siderCollapsed ? (
           <div className="overflow-y-auto flex-1">
-            <Tree
-              showIcon
-              defaultExpandAll
-              selectedKeys={[activeEntity.key]}
-              treeData={entityTreeData}
-              onSelect={(keys) => {
-                if (keys.length > 0 && !String(keys[0]).startsWith('group-')) {
-                  setSelectedEntityKey(String(keys[0]));
-                  setSelectedRowKeys([]);
-                }
+            <EntityDirectory
+              entities={modelMeta.entities}
+              selected={activeEntity.key}
+              onSelect={(key) => {
+                if (viewMode === 'derived') setViewMode('grid');
+                setSelectedEntityKey(key);
+                setSelectedRowKeys([]);
               }}
             />
           </div>
@@ -2243,11 +1943,11 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
               title={`当前实体: ${activeEntity.cnName.split(' (')[0]} (点击展开)`}
               placement="right"
             >
-              <div className="w-8 h-8 rounded bg-blue-50 text-blue-600 flex items-center justify-center font-bold text-xs hover:bg-blue-100 transition-colors shadow-xs">
+              <div className="w-8 h-8 rounded bg-gray-100 text-gray-600 flex items-center justify-center font-medium text-xs hover:bg-gray-200 transition-colors">
                 {activeEntity.cnName.charAt(0)}
               </div>
             </Tooltip>
-            <div className="text-[11px] text-gray-400 font-medium [writing-mode:vertical-lr] tracking-widest hover:text-blue-600 transition-colors">
+            <div className="text-xs text-gray-400 font-medium [writing-mode:vertical-lr] tracking-widest hover:text-blue-600 transition-colors">
               {activeEntity.cnName.split(' (')[0]}
             </div>
           </div>
@@ -2255,24 +1955,23 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
       </div>
 
       {/* 右侧主工作区 */}
-      <div className="mdm-card flex-1 min-w-0 p-3 flex flex-col">
+      <div className="mdm-card flex-1 min-w-0 p-3 flex flex-col overflow-y-auto">
         {isReadOnly && (
           <Alert
             type="warning"
             showIcon
             icon={<LockOutlined />}
             className="mb-3"
-            message={<span>版本 <b>{currentVersion.name}</b> 当前处于 <b>{currentVersion.status}</b> 状态 — {readOnlyReason}</span>}
+            message={readOnlyReason}
           />
         )}
 
-        {/* 顶部视图与操作栏 */}
-        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-          <Space wrap>
+        <div className="mdm-explorer-toolbar mb-2">
+          <div className="flex items-center justify-between gap-2">
             <Segmented
               value={viewMode}
               onChange={(v) => {
-                setViewMode(v as any);
+                setViewMode(v as typeof viewMode);
                 setSelectedDhNode(null);
               }}
               options={[
@@ -2281,39 +1980,77 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
                 { label: '集合视图', value: 'collection', icon: <TagsOutlined /> },
               ]}
             />
-            <Input
-              allowClear
-              prefix={<SearchOutlined className="text-gray-400" />}
-              placeholder={`检索 ${filterTargetEntity.name} 编码/名称/属性...`}
-              style={{ width: 220 }}
-              value={searchText}
-              onChange={(e) => setSearchText(e.target.value)}
-            />
-            <Select
-              value={validationFilter}
-              onChange={setValidationFilter}
-              style={{ width: 130 }}
-              options={[
-                { label: '全部校验状态', value: 'ALL' },
-                { label: '验证成功', value: '验证成功' },
-                { label: '存在业务规则告警', value: '存在业务规则告警' },
-                { label: '校验失败', value: '校验失败' },
-              ]}
-            />
-            <Select
-              value={activeStatusFilter}
-              onChange={setActiveStatusFilter}
-              style={{ width: 115 }}
-              options={[
-                { label: '全部启停状态', value: 'ALL' },
-                { label: '已启用', value: 'ACTIVE' },
-                { label: '已停用', value: 'INACTIVE' },
-              ]}
-            />
-            <Checkbox checked={showDeleted} onChange={(e) => setShowDeleted(e.target.checked)}>
-              仅看已删除
-            </Checkbox>
             {viewMode !== 'collection' && (
+              <Space>
+                {onOpenValidation && (
+                  <Tooltip title="校验当前实体的全部有效成员，不受列表筛选影响">
+                    <Button
+                      icon={<SafetyCertificateOutlined />}
+                      disabled={roleIsReadOnly && currentVersion.status !== 'Committed'}
+                      onClick={() =>
+                        onOpenValidation({
+                          scope: 'ENTITY',
+                          modelKey,
+                          version: currentVersion,
+                          entityKey: activeEntity.key,
+                          triggerSource: 'EXPLORER_ENTITY',
+                        })
+                      }
+                    >
+                      {currentVersion.status === 'Committed' ? '只读试跑' : '全量校验'}
+                    </Button>
+                  </Tooltip>
+                )}
+                <Button disabled={!canOperate('export')} icon={<DownloadOutlined />} onClick={handleExportCsv}>
+                  {selectedRowKeys.length ? '导出所选' : '导出'}
+                </Button>
+                <Tooltip title={isReadOnly ? readOnlyReason : '新增实体成员'}>
+                  <Button
+                    type="primary"
+                    icon={<PlusOutlined />}
+                    disabled={isReadOnly || !canOperate('create')}
+                    onClick={() => openDrawer('create')}
+                  >
+                    新建成员
+                  </Button>
+                </Tooltip>
+              </Space>
+            )}
+          </div>
+          {viewMode !== 'collection' && (
+            <div className="flex items-center gap-2 mt-2">
+              <Input
+                allowClear
+                prefix={<SearchOutlined className="text-gray-400" />}
+                placeholder="搜索编码、名称或属性"
+                className="min-w-0 flex-1"
+                value={searchText}
+                onChange={(e) => setSearchText(e.target.value)}
+              />
+              <Select
+                value={validationFilter}
+                onChange={setValidationFilter}
+                style={{ width: 132 }}
+                options={[
+                  { label: '全部校验状态', value: 'ALL' },
+                  { label: '校验通过', value: '验证成功' },
+                  { label: '规则告警', value: '存在业务规则告警' },
+                  { label: '校验失败', value: '校验失败' },
+                ]}
+              />
+              <Select
+                value={activeStatusFilter}
+                onChange={setActiveStatusFilter}
+                style={{ width: 132 }}
+                options={[
+                  { label: '全部启停状态', value: 'ALL' },
+                  { label: '已启用', value: 'ACTIVE' },
+                  { label: '已停用', value: 'INACTIVE' },
+                ]}
+              />
+              <Checkbox checked={showDeleted} onChange={(e) => setShowDeleted(e.target.checked)}>
+                仅看已删除
+              </Checkbox>
               <Button
                 size="middle"
                 type={advFilterOpen || activeAdvConditions.length > 0 ? 'primary' : 'default'}
@@ -2324,88 +2061,55 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
                 高级筛选
                 {activeAdvConditions.length > 0 ? ` (${activeAdvConditions.length})` : ''}
               </Button>
-            )}
-          </Space>
-
-          <Space>
-            <Popover
-              title="列展示配置"
-              trigger="click"
-              content={
-                <div className="flex flex-col gap-1 max-h-60 overflow-y-auto">
-                  <Checkbox
-                    checked={!hiddenCols.includes('$MemberMuid$')}
-                    onChange={(e) =>
-                      setHiddenCols((prev) =>
-                        e.target.checked ? prev.filter((c) => c !== '$MemberMuid$') : [...prev, '$MemberMuid$']
-                      )
-                    }
-                  >
-                    显示 $MemberMuid$
-                  </Checkbox>
-                  {activeEntity.attributes
-                    .filter((a) => a.name !== 'Code' && a.name !== 'Name')
-                    .slice(0, 7)
-                    .map((a) => (
-                      <Checkbox
-                        key={a.name}
-                        checked={!hiddenCols.includes(a.name)}
-                        onChange={(e) =>
-                          setHiddenCols((prev) =>
-                            e.target.checked ? prev.filter((c) => c !== a.name) : [...prev, a.name]
-                          )
-                        }
-                      >
-                        {a.label} ({a.name})
-                      </Checkbox>
-                    ))}
-                </div>
-              }
-            >
-              <Button icon={<SettingOutlined />}>列配置</Button>
-            </Popover>
-            <Button
-              icon={<ReloadOutlined spin={refreshing} />}
-              onClick={() => {
-                setRefreshing(true);
-                setTimeout(() => {
-                  setRefreshing(false);
-                  message.success('已同步最新主数据快照');
-                }, 350);
-              }}
-            />
-            {onOpenValidation && (
-              <Tooltip title="对当前实体全部有效成员运行 L1+L3 全量校验规则">
-                <Button
-                  icon={<SafetyCertificateOutlined />}
-                  onClick={() =>
-                    onOpenValidation({
-                      scope: 'ENTITY',
-                      modelKey,
-                      version: currentVersion,
-                      entityKey: activeEntity.key,
-                      triggerSource: 'EXPLORER_ENTITY',
-                    })
-                  }
-                >
-                  全量校验
-                </Button>
-              </Tooltip>
-            )}
-            <Button icon={<DownloadOutlined />} onClick={handleExportCsv}>
-              导出
-            </Button>
-            <Tooltip title={isReadOnly ? readOnlyReason : '新增实体成员'}>
-              <Button
-                type="primary"
-                icon={<PlusOutlined />}
-                disabled={isReadOnly}
-                onClick={() => openDrawer('create')}
+              <Popover
+                title="显示列"
+                trigger="click"
+                content={
+                  <div className="flex flex-col gap-1 max-h-60 overflow-y-auto">
+                    <Checkbox
+                      checked={!hiddenCols.includes('$MemberMuid$')}
+                      onChange={(e) =>
+                        setHiddenCols((prev) =>
+                          e.target.checked ? prev.filter((c) => c !== '$MemberMuid$') : [...prev, '$MemberMuid$']
+                        )
+                      }
+                    >
+                      显示 $MemberMuid$
+                    </Checkbox>
+                    {activeEntity.attributes
+                      .filter((a) => a.name !== 'Code' && a.name !== 'Name')
+                      .slice(0, 15)
+                      .map((a) => (
+                        <Checkbox
+                          key={a.name}
+                          checked={!hiddenCols.includes(a.name)}
+                          onChange={(e) =>
+                            setHiddenCols((prev) =>
+                              e.target.checked ? prev.filter((c) => c !== a.name) : [...prev, a.name]
+                            )
+                          }
+                        >
+                          {a.label} ({a.name})
+                        </Checkbox>
+                      ))}
+                  </div>
+                }
               >
-                新建成员
-              </Button>
-            </Tooltip>
-          </Space>
+                <Button icon={<SettingOutlined />} title="列配置" aria-label="列配置" />
+              </Popover>
+              <Button
+                title="刷新" aria-label="刷新"
+                icon={<ReloadOutlined spin={refreshing} />}
+                onClick={() => {
+                  setRefreshing(true);
+                  setTimeout(() => {
+                    setRefreshing(false);
+                    message.success('已刷新原型数据');
+                  }, 350);
+                }}
+              />
+            </div>
+          )}
         </div>
 
         {/* 高级筛选多条件面板 */}
@@ -2415,7 +2119,7 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
               <Space size={10} wrap>
                 <span className="text-xs font-semibold text-gray-700 flex items-center gap-1">
                   <FilterOutlined className="text-blue-600" />
-                  自定义筛选条件 ({filterTargetEntity.cnName.split(' (')[0]})
+                  自定义筛选条件 ({activeEntity.cnName.split(' (')[0]})
                 </span>
                 <Radio.Group
                   size="small"
@@ -2427,8 +2131,8 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
                     { label: '满足任一 (或)', value: 'OR' },
                   ]}
                 />
-                <span className="text-[11px] text-gray-400">
-                  已生效 {activeAdvConditions.length} 条，匹配 {viewMode === 'derived' ? dhFilteredRecords.length : filteredRecords.length} 条记录
+                <span className="text-xs text-gray-400">
+                  已生效 {activeAdvConditions.length} 条，匹配 {filteredRecords.length} 条记录
                 </span>
               </Space>
               <Space size={6}>
@@ -2460,7 +2164,7 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
                   const opOptions = getOperatorsForFieldType(fMeta?.fieldType || 'text', fMeta?.encrypted);
                   return (
                     <div key={cond.id} className="flex flex-wrap items-center gap-2">
-                      <span className="text-[11px] text-gray-400 w-10 text-right shrink-0 font-mono">
+                      <span className="text-xs text-gray-400 w-10 text-right shrink-0 font-mono">
                         {idx === 0 ? '当' : advFilterLogic === 'AND' ? '且' : '或'}
                       </span>
                       <Select
@@ -2547,12 +2251,12 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
 
         {/* 多选批量操作栏 */}
         {selectedRowKeys.length > 0 && viewMode === 'grid' && (
-          <div className="mb-2 px-3 py-1.5 bg-blue-50 border border-blue-200 rounded flex items-center justify-between">
-            <span className="text-xs text-blue-800">
-              已选中 <b>{selectedRowKeys.length}</b> 条主数据记录
+          <div className="mb-2 py-1.5 border-b flex items-center justify-between gap-2 flex-wrap">
+            <span className="text-sm">
+              已选 <b>{selectedRowKeys.length}</b> 条
             </span>
             <Space size={8}>
-              {onOpenValidation && !showDeleted && (
+              {onOpenValidation && !showDeleted && (!roleIsReadOnly || currentVersion.status === 'Committed') && (
                 <Button
                   size="small"
                   type="primary"
@@ -2569,7 +2273,7 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
                     })
                   }
                 >
-                  批量重验
+                  {currentVersion.status === 'Committed' ? '批量试跑' : '批量重验'}
                 </Button>
               )}
               {!showDeleted ? (
@@ -2580,16 +2284,21 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
                   <Button size="small" disabled={isReadOnly} onClick={() => handleBatchToggleActiveStatus(false)}>
                     批量停用
                   </Button>
-                  <Button size="small" danger disabled={isReadOnly} onClick={() => handleBatchToggleDelete(false)}>
-                    批量软删除
-                  </Button>
+                  <Popconfirm
+                    title={`删除选中的 ${selectedRowKeys.length} 条成员？`}
+                    description="可在「仅看已删除」中恢复。"
+                    disabled={!canDelete}
+                    okText="删除" cancelText="取消" okButtonProps={{ danger: true }}
+                    onConfirm={() => handleBatchToggleDelete(false)}
+                  >
+                    <Button size="small" danger disabled={!canDelete}>批量删除</Button>
+                  </Popconfirm>
                 </>
               ) : (
-                <Button size="small" disabled={isReadOnly} onClick={() => handleBatchToggleDelete(true)}>
+                <Button size="small" disabled={!canDelete} onClick={() => handleBatchToggleDelete(true)}>
                   批量恢复
                 </Button>
               )}
-              <Button size="small" onClick={handleExportCsv}>批量导出 CSV</Button>
               <Button size="small" type="link" onClick={() => setSelectedRowKeys([])}>取消选择</Button>
             </Space>
           </div>
@@ -2619,9 +2328,9 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
         {viewMode === 'derived' && (
           <div className="flex-1 min-h-0 flex gap-3 overflow-hidden">
             {/* 左侧子面板：派生层级多维树 */}
-            <div className="w-80 shrink-0 border border-gray-200 rounded p-2.5 flex flex-col bg-gray-50/70 overflow-hidden">
+            <div className="w-60 shrink-0 border border-gray-200 rounded p-2.5 flex flex-col bg-gray-50/70 overflow-hidden">
               <div className="mb-2 pb-2 border-b border-gray-200">
-                <div className="text-[11px] text-gray-500 mb-1 font-medium">选择派生层级 (MDS 规范):</div>
+                <div className="text-xs text-gray-500 mb-1 font-medium">派生层级</div>
                 <Select
                   size="small"
                   className="w-full"
@@ -2636,14 +2345,14 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
                   }))}
                 />
                 {activeDh && (
-                  <div className="text-[10px] text-gray-400 mt-1.5 line-clamp-1">
-                    流动链条: {activeDh.levels.map((l) => l.displayName || l.entityKey).join(' ➔ ')}
+                  <div className="text-xs text-gray-600 mt-1.5">
+                    {activeDh.levels.map((l) => l.displayName || l.entityKey).join(' ➔ ')}
                   </div>
                 )}
               </div>
 
               <div className="flex items-center justify-between mb-1.5 px-0.5">
-                <span className="font-semibold text-xs text-gray-700">层级多维分类树</span>
+                <span className="font-semibold text-xs text-gray-700">层级目录</span>
                 {selectedDhNode && (
                   <Button
                     size="small"
@@ -2651,12 +2360,12 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
                     className="p-0 text-xs font-normal"
                     onClick={() => setSelectedDhNode(null)}
                   >
-                    重置全部
+                    取消定位
                   </Button>
                 )}
               </div>
 
-              <div className="flex-1 overflow-y-auto bg-white p-2 rounded border border-gray-100">
+              <div className="flex-1 overflow-y-auto bg-white">
                 {derivedTreeData.length > 0 ? (
                   <Tree
                     showLine
@@ -2691,24 +2400,10 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
             {/* 右侧子面板：选定层级节点对应的成员记录表 */}
             <div className="flex-1 min-w-0 flex flex-col overflow-hidden border border-gray-200 rounded p-2.5 bg-white">
               <div className="flex items-center justify-between mb-2 pb-2 border-b border-gray-100">
-                <div className="flex items-center gap-2">
-                  <span className="text-xs text-gray-500">当前层级下钻定位:</span>
-                  {selectedDhNode ? (
-                    <Space size={4}>
-                      <Tag color={selectedDhNode.isLeaf ? 'purple' : 'blue'}>
-                        {selectedDhNode.name} ({selectedDhNode.code})
-                      </Tag>
-                      <Tag color="default">
-                        {selectedDhNode.isLeaf
-                          ? '单条成员记录'
-                          : `聚合下级 ${selectedDhNode.leafCodes?.length || 0} 个主数据成员`}
-                      </Tag>
-                    </Space>
-                  ) : (
-                    <Tag color="blue">当前层级全量主数据记录 ({dhLeafAllRecords.length})</Tag>
-                  )}
-                </div>
-                <Tag color="cyan">末级主实体: {dhLeafEntity.cnName.split(' (')[0]}</Tag>
+                <span className="truncate" title={selectedDhNode?.code}>
+                  {selectedDhNode?.name || '全部层级'} · {filteredRecords.length} 条
+                </span>
+                <span className="shrink-0 text-xs text-gray-600">末级实体：{activeEntity.cnName.split(' (')[0]}</span>
               </div>
 
               <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
@@ -2716,13 +2411,13 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
                   className="mdm-member-grid"
                   rowKey="$MemberMuid$"
                   size="small"
-                  columns={dhColumns}
-                  dataSource={dhFilteredRecords}
+                  columns={columns}
+                  dataSource={filteredRecords}
                   scroll={{ x: 1000, y: '100%' }}
                   pagination={{
                     defaultPageSize: 15,
                     showSizeChanger: true,
-                    showTotal: (t) => `当前层级筛选出 ${t} 条成员记录`,
+                    showTotal: (t) => `共 ${t} 条记录`,
                   }}
                 />
               </div>
@@ -2732,38 +2427,29 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
 
         {viewMode === 'collection' && (
           <div className="flex-1 min-h-0 flex flex-col gap-2 overflow-hidden">
-            {/* 顶栏上下文 */}
-            <div className="flex items-center justify-between pb-2 border-b border-gray-200 shrink-0">
-              <div className="flex items-center gap-2">
-                <TagsOutlined className="text-blue-600 text-base" />
-                <span className="font-bold text-sm text-gray-800">
-                  {activeEntity.cnName.split(' (')[0]} 实体 集合
-                </span>
-                <Tag color="blue">{currentEntityCollections.length} 个集合</Tag>
-              </div>
-              <div className="text-xs text-gray-400">
-                遵循 SQL Server MDS 集合规范 (tbl_{activeEntity.key}_CN / tbl_{activeEntity.key}_CM)
-              </div>
+            <div className="font-medium text-sm">
+              {activeEntity.cnName.split(' (')[0]} · {currentEntityCollections.length} 个集合
             </div>
 
             {/* 双栏工作台 */}
             <div className="flex-1 min-h-0 flex gap-3 overflow-hidden">
               {/* 左栏：集合列表大纲 (MDS _CN 集合管理) */}
-              <div className="w-[420px] shrink-0 border border-gray-200 rounded p-2.5 flex flex-col bg-gray-50/70 overflow-hidden">
-                {/* 顶部操作工具栏 (参考截图) */}
+              <div className="w-[370px] shrink-0 border border-gray-200 rounded p-2.5 flex flex-col bg-gray-50/70 overflow-hidden">
+                {/* 集合操作 */}
                 <div className="flex items-center justify-between mb-2 pb-2 border-b border-gray-200">
                   <Space size={4}>
                     <Button
                       size="small"
                       type="primary"
                       icon={<PlusOutlined />}
+                      disabled={isReadOnly}
                       onClick={handleOpenAddCol}
                     >
                       添加集合
                     </Button>
                     <Button
                       size="small"
-                      disabled={!activeCollection}
+                      disabled={isReadOnly || !activeCollection}
                       icon={<EditOutlined />}
                       onClick={handleOpenEditCol}
                     >
@@ -2774,14 +2460,14 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
                       description={`确认删除集合「${activeCollection?.name}」吗？其成员关系也将同步移除。`}
                       okText="删除"
                       cancelText="取消"
-                      disabled={!activeCollection}
+                      disabled={isReadOnly || !activeCollection}
                       okButtonProps={{ danger: true }}
                       onConfirm={() => activeCollection && handleDeleteCol(activeCollection.id)}
                     >
                       <Button
                         size="small"
                         danger
-                        disabled={!activeCollection}
+                        disabled={isReadOnly || !activeCollection}
                         icon={<DeleteOutlined />}
                       >
                         删除集合
@@ -2791,6 +2477,7 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
                   <Button
                     size="small"
                     icon={<FileExcelOutlined className="text-green-600" />}
+                    disabled={!canOperate('export')}
                     onClick={handleExportCollections}
                   >
                     Excel
@@ -2814,7 +2501,7 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
                     })}
                     columns={[
                       {
-                        title: 'Name',
+                        title: '名称',
                         dataIndex: 'name',
                         width: 140,
                         render: (v) => (
@@ -2822,20 +2509,18 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
                         ),
                       },
                       {
-                        title: 'Code',
+                        title: '编码',
                         dataIndex: 'code',
                         width: 80,
                         render: (v) => (
-                          <span className="font-mono text-blue-600 font-bold">{v}</span>
+                          <span className="font-mono text-gray-600">{v}</span>
                         ),
                       },
                       {
                         title: '成员',
                         key: 'memberCount',
                         width: 65,
-                        render: (_, r) => (
-                          <Tag className="m-0 text-[10px]">{r.members.length}</Tag>
-                        ),
+                        render: (_, r) => r.members.length,
                       },
                       {
                         title: '描述',
@@ -2856,15 +2541,12 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
                   <>
                     <div className="flex items-center justify-between pb-2 mb-2 border-b border-gray-100">
                       <div>
-                        <div className="flex items-center gap-2">
-                          <span className="font-bold text-sm text-gray-900">
-                            {activeCollection.name} Members
-                          </span>
-                          <Tag color="cyan">Code: {activeCollection.code}</Tag>
-                          <Tag color="blue">{activeCollection.members.length} 个成员</Tag>
+                        <div className="text-sm font-medium">
+                          {activeCollection.name} · {activeCollection.members.length} 个成员
+                          <span className="text-xs font-mono text-gray-600 ml-2 whitespace-nowrap">{activeCollection.code}</span>
                         </div>
                         {activeCollection.description && (
-                          <div className="text-xs text-gray-400 mt-0.5">
+                          <div className="text-xs text-gray-600 mt-0.5">
                             {activeCollection.description}
                           </div>
                         )}
@@ -2874,6 +2556,7 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
                         type="primary"
                         ghost
                         icon={<EditOutlined />}
+                        disabled={isReadOnly}
                         onClick={handleOpenEditMembers}
                       >
                         编辑成员
@@ -2885,12 +2568,13 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
                         size="small"
                         rowKey="memberCode"
                         pagination={false}
+                        scroll={{ x: 424 }}
                         dataSource={activeCollection.members}
                         columns={[
                           {
-                            title: '名称 (Name)',
+                            title: '名称',
                             dataIndex: 'memberName',
-                            width: 220,
+                            ellipsis: true,
                             render: (v, rec) => {
                               if (rec.childType === 3) {
                                 return (
@@ -2913,45 +2597,37 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
                                     >
                                       {v}
                                     </a>
-                                    <Tag color="default" className="text-[10px] m-0">嵌套子集</Tag>
                                   </Space>
                                 );
                               }
-                              return (
-                                <span className="font-semibold text-blue-700">{v}</span>
-                              );
+                              return <span title={v}>{v}</span>;
                             },
                           },
                           {
-                            title: '代码 (Code)',
+                            title: '编码',
                             dataIndex: 'memberCode',
-                            width: 140,
-                            render: (v) => <span className="font-mono">{v}</span>,
+                            width: 105,
+                            ellipsis: true,
+                            render: (v) => <span className="font-mono text-xs" title={v}>{v}</span>,
                           },
                           {
                             title: '类型',
                             dataIndex: 'childType',
-                            width: 80,
-                            render: (t) => (
-                              <Tag
-                                color={t === 1 ? 'default' : 'purple'}
-                                className="m-0 text-[10px]"
-                              >
-                                {t === 1 ? '叶' : '集合'}
-                              </Tag>
-                            ),
+                            width: 52,
+                            render: (t) => t === 1 ? '叶' : '集合',
                           },
                           {
-                            title: '权重 (Weight)',
+                            title: '权重',
                             dataIndex: 'weight',
-                            width: 130,
+                            width: 94,
                             render: (w, rec) => (
                               <InputNumber
                                 size="small"
                                 step={0.01}
                                 precision={2}
                                 value={w}
-                                style={{ width: 90 }}
+                                disabled={isReadOnly}
+                                style={{ width: 78 }}
                                 onChange={(newWeight) =>
                                   handleUpdateMemberWeight(
                                     rec.memberCode,
@@ -2964,10 +2640,11 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
                           {
                             title: '操作',
                             key: 'action',
-                            width: 80,
+                            width: 54,
                             render: (_, rec) => (
                               <Popconfirm
                                 title="移出成员"
+                                disabled={isReadOnly}
                                 description={`确认将「${rec.memberName}」从集合中移出吗？`}
                                 onConfirm={() => handleRemoveMember(rec.memberCode)}
                               >
@@ -2975,6 +2652,8 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
                                   size="small"
                                   type="text"
                                   danger
+                                  disabled={isReadOnly}
+                                  aria-label="移出成员"
                                   icon={<DeleteOutlined />}
                                 />
                               </Popconfirm>
@@ -3002,7 +2681,7 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
         onClose={() => setDrawerOpen(false)}
         title={
           drawerMode === 'create'
-            ? `新建 ${activeEntity.name} 成员`
+            ? `新建${activeEntity.cnName.split(' (')[0]}成员`
             : `${editingRecord?.Code} - ${editingRecord?.Name}`
         }
         extra={
@@ -3030,13 +2709,14 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
                       <Select
                         disabled={isReadOnly || drawerMode === 'view'}
                         options={[
-                          { label: '叶成员 (Leaf)', value: 'Leaf' },
-                          { label: '父级合并节点 (Consolidated)', value: 'Consolidated' },
+                          { label: '叶成员', value: 'Leaf' },
+                          { label: '父级合并节点', value: 'Consolidated' },
                         ]}
                       />
                     </Form.Item>
-                    <Form.Item label="启停状态 (active_status)" name="active_status" valuePropName="checked">
+                    <Form.Item label="启停状态" name="active_status" valuePropName="checked">
                       <Switch
+                        className="mdm-status-switch"
                         checkedChildren="启用"
                         unCheckedChildren="停用"
                         disabled={isReadOnly || drawerMode === 'view'}
@@ -3064,10 +2744,10 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
                               label={
                                 <Space size={4}>
                                   <span>{attr.label}</span>
-                                  <span className="text-[11px] text-gray-400 font-mono">({attr.name})</span>
+                                  <span className="text-xs text-gray-400 font-mono">({attr.name})</span>
                                   {attr.encrypted && (
                                     <Tooltip title="AES-256-GCM 密文落库 + 盲索引列">
-                                      <Tag color="purple" className="m-0 text-[10px] px-1 leading-tight">
+                                      <Tag color="purple" className="m-0 text-xs px-1 leading-tight">
                                         AES
                                       </Tag>
                                     </Tooltip>
@@ -3075,7 +2755,7 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
                                   {attr.securityLevel && attr.securityLevel !== 'PUBLIC' && (
                                     <Tag
                                       color={SECURITY_LEVEL_META[attr.securityLevel].color}
-                                      className="m-0 text-[10px] px-1 leading-tight"
+                                      className="m-0 text-xs px-1 leading-tight"
                                     >
                                       {SECURITY_LEVEL_META[attr.securityLevel].shortLabel}
                                     </Tag>
@@ -3139,7 +2819,7 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
                       <Alert
                         type="success"
                         showIcon
-                        message="模式 D · 自动清洗与默认值补齐已回写表单"
+                        message="已将清洗结果和默认值填入表单"
                         description={lastAutoFillChanges
                           .map((c) => `${c.field}: "${String(c.oldValue ?? '(空)')}" → "${String(c.newValue)}"`)
                           .join('；')}
@@ -3151,9 +2831,9 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
                       <div>
                         <div className="text-xs font-semibold text-gray-800 flex items-center gap-1.5">
                           <SafetyCertificateOutlined className="text-blue-600" />
-                          <span>MDS 业务规则校验台账 (对齐 Validation Issue Ledger)</span>
+                          <span>校验结果</span>
                         </div>
-                        <div className="text-[11px] text-gray-500 mt-0.5">
+                        <div className="text-xs text-gray-500 mt-0.5">
                           当前{pendingIssues !== null ? '待保存表单' : '成员'}存在{' '}
                           <strong className="text-rose-600">{blockCnt}</strong> 项阻断错误，
                           <strong className="text-amber-600">{warnCnt}</strong> 项规则建议
@@ -3163,6 +2843,7 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
                         size="small"
                         type="primary"
                         icon={<ReloadOutlined />}
+                        disabled={isReadOnly || drawerMode === 'view'}
                         onClick={() => {
                           const currentFormVals = form.getFieldsValue();
                           const evalTarget: MemberRecord = {
@@ -3227,7 +2908,7 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
                             );
                           }
                           if (statusSummary.blockCount === 0 && statusSummary.warnCount === 0) {
-                            message.success('重验完成：已符合全部规则规范，可安全保存！');
+                            message.success('重验通过');
                           } else {
                             message.info(
                               `重验完成：仍存在 ${statusSummary.blockCount} 项阻断与 ${statusSummary.warnCount} 项告警`
@@ -3270,20 +2951,20 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
                                   {iss.dimension && DIMENSION_META[iss.dimension] && (
                                     <Tag
                                       color={DIMENSION_META[iss.dimension].color}
-                                      className="m-0 text-[10px]"
+                                      className="m-0 text-xs"
                                     >
                                       {DIMENSION_META[iss.dimension].shortLabel}
                                     </Tag>
                                   )}
                                   {iss.pattern && PATTERN_META[iss.pattern] && (
-                                    <Tag className="m-0 text-[10px]">
+                                    <Tag className="m-0 text-xs">
                                       {PATTERN_META[iss.pattern].code}
                                     </Tag>
                                   )}
                                   <span className="font-bold text-xs text-gray-900">
                                     {iss.ruleName}
                                   </span>
-                                  <Tag className="m-0 text-[10px] text-gray-500">
+                                  <Tag className="m-0 text-xs text-gray-500">
                                     {iss.granularity === 'cross-entity'
                                       ? '跨实体'
                                       : iss.granularity === 'cross-attribute'
@@ -3307,7 +2988,7 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
 
                             <Divider className="my-1.5" />
 
-                            <div className="grid grid-cols-2 gap-2 text-[11px] text-gray-600">
+                            <div className="grid grid-cols-2 gap-2 text-xs text-gray-600">
                               <div>
                                 关联校验字段：<code>{iss.field}</code>
                               </div>
@@ -3341,12 +3022,14 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
                   <div className="flex gap-2">
                     <Input.TextArea
                       rows={2}
-                      placeholder="输入业务备注、治理说明或审批批注..."
+                      disabled={isReadOnly || drawerMode === 'view'}
+                      placeholder="输入批注"
                       value={newAnnotationText}
                       onChange={(e) => setNewAnnotationText(e.target.value)}
                     />
                     <Button
                       type="primary"
+                      disabled={isReadOnly || drawerMode === 'view'}
                       onClick={() => {
                         if (!newAnnotationText.trim() || !editingRecord) return;
                         onAddAnnotation({
@@ -3374,8 +3057,8 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
                               <div>
                                 <div className="flex items-center gap-2 text-xs text-gray-500">
                                   <span className="font-semibold text-gray-800">{a.author}</span>
-                                  <Tag className="m-0 text-[10px]">{a.role}</Tag>
-                                  {a.tag && <Tag color="blue" className="m-0 text-[10px]">{a.tag}</Tag>}
+                                  <Tag className="m-0 text-xs">{a.role}</Tag>
+                                  {a.tag && <Tag color="blue" className="m-0 text-xs">{a.tag}</Tag>}
                                   <span>{a.timestamp}</span>
                                 </div>
                                 <div className="mt-1 text-sm text-gray-700">{a.content}</div>
@@ -3415,7 +3098,7 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
                             <Button
                               size="small"
                               icon={<RollbackOutlined />}
-                              disabled={isReadOnly}
+                              disabled={isReadOnly || drawerMode === 'view'}
                               onClick={() =>
                                 Modal.confirm({
                                   title: '敏感操作回滚确认',
@@ -3451,7 +3134,7 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
                                   <Space size={4}>
                                     <span>{`${d.label} (${d.field})`}</span>
                                     {diffMasked && (
-                                      <Tag color="magenta" className="m-0 text-[10px]">
+                                      <Tag color="magenta" className="m-0 text-xs">
                                         已脱敏
                                       </Tag>
                                     )}
@@ -3479,6 +3162,7 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
 
       {/* ===================== 模态弹窗：新建 / 编辑集合 ===================== */}
       <Modal
+        className="mdm-form-modal"
         title={
           colModalMode === 'add'
             ? `向「${activeEntity.cnName.split(' (')[0]}」添加集合`
@@ -3516,6 +3200,7 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
 
       {/* ===================== 模态弹窗：编辑集合成员 (穿梭选择) ===================== */}
       <Modal
+        className="mdm-form-modal"
         title={`编辑集合「${activeCollection?.name}」成员清单`}
         open={colMemberModalOpen}
         onCancel={() => setColMemberModalOpen(false)}
@@ -3555,9 +3240,9 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
             render={(item) => (
               <Space size={4}>
                 {item.key.startsWith('col:') ? (
-                  <Tag color="purple" className="m-0 text-[10px]">集合</Tag>
+                  <Tag color="purple" className="m-0 text-xs">集合</Tag>
                 ) : (
-                  <Tag color="default" className="m-0 text-[10px]">叶</Tag>
+                  <Tag color="default" className="m-0 text-xs">叶</Tag>
                 )}
                 <span className="text-xs">{item.title}</span>
               </Space>

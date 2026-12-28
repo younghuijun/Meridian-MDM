@@ -4,8 +4,6 @@ import type { ThemeKey } from './types';
 export interface MdmThemeSpec {
   key: ThemeKey;
   name: string;
-  badge: string;
-  description: string;
   primary: string;
   accent: string;
   siderBg: string;
@@ -39,9 +37,7 @@ const sharedTokens: NonNullable<ThemeConfig['token']> = {
 export const MDM_THEMES: Record<ThemeKey, MdmThemeSpec> = {
   tech: {
     key: 'tech',
-    name: '科技蓝',
-    badge: 'Tech / SaaS',
-    description: '现代数据中台风格，高对比度紧凑排版',
+    name: '标准蓝',
     primary: '#1677FF',
     accent: '#0E5FD8',
     siderBg: '#001529',
@@ -61,9 +57,7 @@ export const MDM_THEMES: Record<ThemeKey, MdmThemeSpec> = {
   },
   gov: {
     key: 'gov',
-    name: '政府风',
-    badge: '政务专版',
-    description: '庄严中国红与暖金点缀，直角方正严谨权威',
+    name: '政务红',
     primary: '#C31414',
     accent: '#D48806',
     siderBg: '#2B0A0A',
@@ -83,9 +77,7 @@ export const MDM_THEMES: Record<ThemeKey, MdmThemeSpec> = {
   },
   soe: {
     key: 'soe',
-    name: '国企风',
-    badge: '央国企专版',
-    description: '工业沉稳蓝与赤红徽标，厚重内敛强调合规',
+    name: '深海蓝',
     primary: '#0D3B66',
     accent: '#8C1D24',
     siderBg: '#0A2540',
@@ -105,9 +97,7 @@ export const MDM_THEMES: Record<ThemeKey, MdmThemeSpec> = {
   },
   private: {
     key: 'private',
-    name: '民企风',
-    badge: '敏捷商用版',
-    description: '靛青紫轻盈卡片投影，现代消费级 SaaS 体验',
+    name: '靛青',
     primary: '#4F46E5',
     accent: '#00B96B',
     siderBg: '#FFFFFF',

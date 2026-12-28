@@ -1,8 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { FormSection } from '../WorkControls';
 import {
-  Alert,
   Button,
-  Card,
   Col,
   Divider,
   Drawer,
@@ -20,17 +19,11 @@ import {
 } from 'antd';
 import {
   BulbOutlined,
-  CheckCircleOutlined,
-  CloseCircleOutlined,
   CodeOutlined,
   CopyOutlined,
   DeleteOutlined,
-  FileSearchOutlined,
   PlayCircleOutlined,
   PlusOutlined,
-  RobotOutlined,
-  SafetyCertificateOutlined,
-  ThunderboltOutlined,
 } from '@ant-design/icons';
 import type {
   AutoFillConfig,
@@ -635,7 +628,7 @@ export const RuleDesignerDrawer: React.FC<RuleDesignerDrawerProps> = ({
     if (g.autoFillConfig) setAutoFillConfig(g.autoFillConfig);
     setCompanionSamples(tpl.testSamples);
     setSampleVerifyResult(null);
-    message.success(`已识别为「${PATTERN_META[tpl.pattern].label}」并生成伴生测试样本`);
+    message.success(`已套用「${tpl.title}」模板，请核对字段与条件`);
   };
 
   // 运行伴生测试用例现场验证
@@ -742,21 +735,16 @@ export const RuleDesignerDrawer: React.FC<RuleDesignerDrawerProps> = ({
 
       onSaveRule(finalRule, publishImmediately);
     } catch {
+      setActiveTab('builder');
       message.warning('请完善必填配置项');
     }
   };
 
   // 渲染前置条件组构建器（支持字段-常量与字段-字段比较）
   const renderPreconditionBuilder = (title: string, optionalHint?: string) => (
-    <Card
-      size="small"
-      className="bg-slate-50 border-slate-200 mb-3"
-      title={
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <span className="text-xs font-bold text-gray-800">{title}</span>
-            {optionalHint && <span className="text-[11px] font-normal text-gray-400">{optionalHint}</span>}
-          </div>
+    <FormSection
+      title={<span title={optionalHint}>{title}</span>}
+      extra={
           <Space size={6}>
             {(conditionTree.children || []).length > 1 && (
               <Radio.Group
@@ -768,17 +756,16 @@ export const RuleDesignerDrawer: React.FC<RuleDesignerDrawerProps> = ({
                 <Radio.Button value="AND">全部满足 (AND)</Radio.Button>
                 <Radio.Button value="OR">任一满足 (OR)</Radio.Button>
               </Radio.Group>
-            )}
-            <Button size="small" type="dashed" icon={<PlusOutlined />} onClick={handleAddCondition}>
+             )}
+                  <Button size="small" type="dashed" icon={<PlusOutlined />} onClick={handleAddCondition}>
               添加条件项
             </Button>
           </Space>
-        </div>
       }
     >
       {(conditionTree.children || []).length === 0 ? (
         <div className="text-xs text-gray-400 py-1.5 text-center">
-          未配置前置条件 —— 表示对当前实体的<strong>全部有效成员</strong>全局生效（点击右上角可追加前置过滤条件）
+          未添加条件时，规则适用于全部有效成员。
         </div>
       ) : (
         <div className="flex flex-col gap-2">
@@ -907,42 +894,17 @@ export const RuleDesignerDrawer: React.FC<RuleDesignerDrawerProps> = ({
           })}
         </div>
       )}
-    </Card>
+    </FormSection>
   );
 
   return (
     <Drawer
       title={
-        <div className="flex items-center justify-between pr-4">
-          <div className="flex items-center gap-2">
-            <SafetyCertificateOutlined className="text-blue-600 text-base" />
-            <span className="font-bold">
-              {initialRule
-                ? `编辑业务规则「${initialRule.name}」`
-                : mode === 'ai'
-                  ? 'AI 智能编写业务规则 (NL → 四模式 AST)'
-                  : '新建业务规则 (模式驱动正向设计器)'}
-            </span>
-          </div>
-          <Space size={6}>
-            <Tag color={DIMENSION_META[dimension].color}>{DIMENSION_META[dimension].shortLabel}</Tag>
-            <Tag color={PATTERN_META[pattern].color}>{PATTERN_META[pattern].code}</Tag>
-            <Tag
-              color={
-                detectedGranularity === 'cross-entity'
-                  ? 'purple'
-                  : detectedGranularity === 'cross-attribute'
-                    ? 'cyan'
-                    : 'blue'
-              }
-            >
-              {detectedGranularity === 'cross-entity'
-                ? '跨实体校验'
-                : detectedGranularity === 'cross-attribute'
-                  ? '跨属性校验'
-                  : '单属性校验'}
-            </Tag>
-          </Space>
+        <div className="flex min-w-0 items-center justify-between gap-3">
+          <span className="truncate">{initialRule ? `编辑规则 · ${initialRule.name}` : '新建规则'}</span>
+          <span className="shrink-0 font-normal text-xs text-gray-600">
+            {activeEntity.cnName.split(' (')[0]} · {DIMENSION_META[dimension].shortLabel} · {PATTERN_META[pattern].shortLabel} · {detectedGranularity === 'cross-entity' ? '跨实体' : detectedGranularity === 'cross-attribute' ? '跨属性' : '单属性'}
+          </span>
         </div>
       }
       width={940}
@@ -952,11 +914,8 @@ export const RuleDesignerDrawer: React.FC<RuleDesignerDrawerProps> = ({
       footer={
         <div className="flex items-center justify-between">
           <div className="text-xs text-gray-600 flex items-center gap-2">
-            <Tag color={dryRunImpact.count === 0 ? 'success' : dryRunImpact.isAutoFill ? 'processing' : 'warning'}>
-              存量预检 (Dry-run)
-            </Tag>
             <span>
-              当前实体有效成员 <strong>{dryRunImpact.total}</strong> 条，
+              预检 {dryRunImpact.total} 条，
               {dryRunImpact.isAutoFill ? (
                 <>
                   预计自动清洗/补齐 <strong className="text-blue-600">{dryRunImpact.count}</strong> 条
@@ -966,7 +925,7 @@ export const RuleDesignerDrawer: React.FC<RuleDesignerDrawerProps> = ({
                   预检发现 <strong className="text-amber-600">{dryRunImpact.count}</strong> 条存量违规
                 </>
               ) : (
-                <strong className="text-emerald-600">0 条存量违规（安全）</strong>
+                '未发现违规'
               )}
             </span>
           </div>
@@ -975,11 +934,9 @@ export const RuleDesignerDrawer: React.FC<RuleDesignerDrawerProps> = ({
             <Button onClick={() => handleSubmit(false)}>保存为草稿</Button>
             <Button
               type="primary"
-              icon={<ThunderboltOutlined />}
-              className="bg-emerald-600 hover:bg-emerald-500"
               onClick={() => handleSubmit(true)}
             >
-              预检并正式发布
+              预检并发布
             </Button>
           </Space>
         </div>
@@ -989,56 +946,27 @@ export const RuleDesignerDrawer: React.FC<RuleDesignerDrawerProps> = ({
         activeKey={activeTab}
         onChange={(k) => setActiveTab(k as any)}
         items={[
-          {
-            key: 'builder',
-            label: (
-              <span>
-                <FileSearchOutlined /> 四模式正向规则构建器
-              </span>
-            ),
-          },
-          {
-            key: 'ai',
-            label: (
-              <span>
-                <RobotOutlined /> AI 自然语言解析与伴生用例验证
-              </span>
-            ),
-          },
-          {
-            key: 'preview',
-            label: (
-              <span>
-                <CodeOutlined /> 同源双通道 AST / SQL 预览
-              </span>
-            ),
-          },
+          { key: 'builder', label: '规则配置' },
+          { key: 'ai', label: '按描述编写' },
+          { key: 'preview', label: '表达式与 SQL' },
         ]}
       />
 
       {/* ===================== Tab: AI 语义生成与伴生测试样本 ===================== */}
       {activeTab === 'ai' && (
-        <div className="mb-4 bg-purple-50/70 p-4 rounded-lg border border-purple-200">
-          <div className="flex items-center justify-between mb-2">
-            <span className="text-xs font-bold text-purple-900 flex items-center gap-1.5">
-              <RobotOutlined className="text-purple-600" />
-              大模型自然语言语义编译器 (NL → 模式 A/B/C/D 规则模型)
-            </span>
-            <span className="text-[11px] text-purple-700">
-              基于当前实体 Schema Grounding 自动选型，防字段幻觉
-            </span>
-          </div>
+        <div className="mb-4">
+          <div className="text-sm mb-2">根据关键词匹配本地模板，不调用外部模型。</div>
 
           <TextArea
             rows={2}
             value={aiPrompt}
             onChange={(e) => setAiPrompt(e.target.value)}
-            placeholder="用中文直接描述业务要求，例如：当产品是产成品时，安全库存与建议零售价必须大于0；或：重订购点必须小于等于安全库存..."
+            placeholder="例如：重订购点必须小于等于安全库存"
           />
 
           <div className="flex items-center justify-between mt-2.5 gap-2 flex-wrap">
             <div className="flex items-center gap-1.5 flex-wrap">
-              <span className="text-xs text-gray-500">典型四模式示例：</span>
+              <span className="text-xs text-gray-500">示例</span>
               {AI_RULE_TEMPLATES.map((tpl, idx) => (
                 <Button key={idx} size="small" className="text-xs" onClick={() => handleSelectTemplate(tpl)}>
                   {tpl.title}
@@ -1050,18 +978,17 @@ export const RuleDesignerDrawer: React.FC<RuleDesignerDrawerProps> = ({
               size="small"
               icon={<BulbOutlined />}
               loading={isAiGenerating}
-              className="bg-purple-600 hover:bg-purple-500"
               onClick={handleAiTranslate}
             >
-              AI 解析并填充
+              匹配模板
             </Button>
           </div>
 
           {companionSamples && (
-            <div className="mt-3 pt-3 border-t border-purple-200">
+            <div className="mt-3 pt-3 border-t border-gray-200">
               <div className="flex items-center justify-between mb-2">
                 <span className="text-xs font-bold text-gray-700">
-                  伴生测试用例验证 (Companion Test Cases)
+                  测试样本
                 </span>
                 <Space size={6}>
                   <Button
@@ -1070,57 +997,45 @@ export const RuleDesignerDrawer: React.FC<RuleDesignerDrawerProps> = ({
                     icon={<PlayCircleOutlined />}
                     onClick={handleRunCompanionSamples}
                   >
-                    一键现场验证伴生用例
+                    验证样本
                   </Button>
                   <Button size="small" onClick={() => setActiveTab('builder')}>
-                    前往构建器微调
+                    编辑配置
                   </Button>
                 </Space>
               </div>
               <Row gutter={12}>
                 <Col span={12}>
-                  <Card size="small" className="bg-emerald-50 border-emerald-200">
-                    <div className="flex items-center justify-between text-xs font-bold text-emerald-800 mb-1">
-                      <span>
-                        <CheckCircleOutlined /> 正向样本 (Should Pass)
-                      </span>
-                      {sampleVerifyResult && (
+                  <FormSection title="预期通过" extra={sampleVerifyResult && (
                         <Tag color={sampleVerifyResult.passedOk ? 'success' : 'error'}>
                           {sampleVerifyResult.passedOk ? '验证符合预期' : '未达预期'}
                         </Tag>
-                      )}
-                    </div>
-                    <pre className="text-[11px] font-mono text-emerald-900 m-0">
+                    )}>
+                    <pre className="text-xs font-mono overflow-auto m-0">
                       {JSON.stringify(companionSamples.passed, null, 2)}
                     </pre>
                     {sampleVerifyResult && (
-                      <div className="mt-1.5 text-[11px] text-emerald-800 font-medium">
+                      <div className="mt-1.5 text-xs text-gray-600 font-medium">
                         结果：{sampleVerifyResult.passedDetail}
                       </div>
                     )}
-                  </Card>
+                  </FormSection>
                 </Col>
                 <Col span={12}>
-                  <Card size="small" className="bg-rose-50 border-rose-200">
-                    <div className="flex items-center justify-between text-xs font-bold text-rose-800 mb-1">
-                      <span>
-                        <CloseCircleOutlined /> 反向样本 (Should Fail / Skip)
-                      </span>
-                      {sampleVerifyResult && (
+                  <FormSection title="预期拦截或跳过" extra={sampleVerifyResult && (
                         <Tag color={sampleVerifyResult.failedOk ? 'success' : 'error'}>
                           {sampleVerifyResult.failedOk ? '拦截符合预期' : '未达预期'}
                         </Tag>
-                      )}
-                    </div>
-                    <pre className="text-[11px] font-mono text-rose-900 m-0">
+                    )}>
+                    <pre className="text-xs font-mono overflow-auto m-0">
                       {JSON.stringify(companionSamples.failed, null, 2)}
                     </pre>
                     {sampleVerifyResult && (
-                      <div className="mt-1.5 text-[11px] text-rose-800 font-medium">
+                      <div className="mt-1.5 text-xs text-gray-600 font-medium">
                         结果：{sampleVerifyResult.failedDetail}
                       </div>
                     )}
-                  </Card>
+                  </FormSection>
                 </Col>
               </Row>
             </div>
@@ -1131,15 +1046,9 @@ export const RuleDesignerDrawer: React.FC<RuleDesignerDrawerProps> = ({
       {/* ===================== Tab: 同源双通道完整预览 ===================== */}
       {activeTab === 'preview' && (
         <div className="flex flex-col gap-3">
-          <Alert
-            type="info"
-            showIcon
-            message={`当前规则语义摘要：${summarizeRuleLogic(previewRuleObj)}`}
-            description="基于统一规则模型实时编译，确保前端单条录入拦截与后台数据库集合扫描语义完全同构。"
-          />
-          <Card
-            size="small"
-            title="通道 A：内存表达式 AST (JSON Logic - 用于单条保存拦截与规则沙箱)"
+          <div className="text-sm break-words">{summarizeRuleLogic(previewRuleObj)}</div>
+          <FormSection
+            title="JSON Logic"
             extra={
               <Button
                 size="small"
@@ -1154,13 +1063,12 @@ export const RuleDesignerDrawer: React.FC<RuleDesignerDrawerProps> = ({
               </Button>
             }
           >
-            <pre className="bg-slate-900 text-slate-100 p-3 rounded font-mono text-[11px] max-h-60 overflow-y-auto m-0">
+            <pre className="bg-slate-900 text-slate-100 p-3 rounded font-mono text-xs max-h-60 overflow-y-auto m-0">
               {JSON.stringify(currentJsonLogic, null, 2)}
             </pre>
-          </Card>
-          <Card
-            size="small"
-            title="通道 B：PostgreSQL 数据库集合下推 SQL (含版本隔离、软删除过滤与动态跨实体 JOIN)"
+          </FormSection>
+          <FormSection
+            title="PostgreSQL 预览"
             extra={
               <Button
                 size="small"
@@ -1175,29 +1083,28 @@ export const RuleDesignerDrawer: React.FC<RuleDesignerDrawerProps> = ({
               </Button>
             }
           >
-            <pre className="bg-slate-900 text-emerald-400 p-3 rounded font-mono text-[11px] max-h-72 overflow-y-auto m-0">
+            <pre className="bg-slate-900 text-slate-100 p-3 rounded font-mono text-xs max-h-72 overflow-y-auto m-0">
               {sqlPreview}
             </pre>
-          </Card>
+          </FormSection>
         </div>
       )}
 
       {/* ===================== Tab: 四模式正向规则构建器 ===================== */}
-      {activeTab === 'builder' && (
-        <Form form={form} layout="vertical" size="small" className="mt-1">
+      <Form form={form} layout="vertical" size="small" className={activeTab === 'builder' ? 'mt-1' : 'hidden'}>
           {/* 1. 基础元数据 */}
           <Row gutter={12}>
             <Col span={11}>
               <Form.Item
                 name="name"
-                label="规则名称 (Rule Name)"
+                label="规则名称"
                 rules={[{ required: true, message: '请输入规则名称' }]}
               >
-                <Input placeholder="如：重订购点不得高于安全库存正向断言" />
+                <Input placeholder="如：重订购点不得高于安全库存" />
               </Form.Item>
             </Col>
             <Col span={5}>
-              <Form.Item label="质量维度 (DAMA 4+1)">
+              <Form.Item label="质量维度">
                 <Select
                   value={dimension}
                   onChange={(v) => setDimension(v)}
@@ -1217,59 +1124,28 @@ export const RuleDesignerDrawer: React.FC<RuleDesignerDrawerProps> = ({
               <Form.Item name="trigger" label="触发阶段" initialValue="BEFORE_SAVE">
                 <Select
                   options={[
-                    { label: '保存前拦截 (BEFORE_SAVE)', value: 'BEFORE_SAVE' },
-                    { label: '输入时提示 (ON_INPUT)', value: 'ON_INPUT' },
+                    { label: '保存前拦截', value: 'BEFORE_SAVE' },
+                    { label: '输入时提示', value: 'ON_INPUT' },
                   ]}
                 />
               </Form.Item>
             </Col>
           </Row>
 
-          {/* 2. 第一步：四模式选择器 */}
-          <div className="mb-3">
-            <div className="text-xs font-bold text-gray-800 mb-1.5">
-              第一步：选择业务配置模式（按正向业务意图直觉配置，无需手动逻辑取反）
-            </div>
-            <Row gutter={8}>
-              {(Object.keys(PATTERN_META) as RulePattern[]).map((pk) => {
-                const meta = PATTERN_META[pk];
-                const selected = pattern === pk;
-                return (
-                  <Col span={6} key={pk}>
-                    <div
-                      onClick={() => handlePatternChange(pk)}
-                      className={`cursor-pointer p-2.5 rounded-lg border transition-all h-full ${
-                        selected
-                          ? 'border-blue-500 bg-blue-50/70 shadow-sm'
-                          : 'border-gray-200 bg-white hover:border-blue-300'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between mb-1">
-                        <Tag color={meta.color} className="m-0 text-[11px] font-semibold">
-                          {meta.code}
-                        </Tag>
-                        {selected && <CheckCircleOutlined className="text-blue-600 text-xs" />}
-                      </div>
-                      <div className="text-xs font-bold text-gray-900">{meta.shortLabel}</div>
-                      <div className="text-[11px] text-gray-500 mt-0.5 leading-snug">{meta.desc}</div>
-                    </div>
-                  </Col>
-                );
-              })}
-            </Row>
-          </div>
+          <Form.Item label="规则类型" extra={PATTERN_META[pattern].desc}>
+            <Radio.Group value={pattern} onChange={(e) => handlePatternChange(e.target.value)}
+              optionType="button" options={(Object.keys(PATTERN_META) as RulePattern[]).map((key) => ({
+                label: PATTERN_META[key].shortLabel, value: key,
+              }))} />
+          </Form.Item>
 
           {/* 3. 第二步：模式专属工作区 */}
           {/* ---------- 模式 A：复合唯一查重 ---------- */}
           {pattern === 'UNIQUENESS_CHECK' && (
-            <Card
-              size="small"
-              className="bg-slate-50 border-slate-200 mb-3"
-              title={<span className="text-xs font-bold">第二步：模式 A · 复合唯一性查重配置（同版本 + 未软删除隔离）</span>}
-            >
+            <FormSection title="查重字段">
               <Row gutter={12}>
                 <Col span={12}>
-                  <div className="text-xs text-gray-700 mb-1 font-medium">联合查重属性组合（支持单字段或多字段复合唯一）</div>
+                  <div className="text-xs text-gray-700 mb-1 font-medium">参与查重的属性</div>
                   <Select
                     mode="multiple"
                     className="w-full"
@@ -1327,18 +1203,14 @@ export const RuleDesignerDrawer: React.FC<RuleDesignerDrawerProps> = ({
                   </Form.Item>
                 </Col>
               </Row>
-            </Card>
+            </FormSection>
           )}
 
           {/* ---------- 模式 B：字段正向值域断言 ---------- */}
           {pattern === 'VALUE_ASSERTION' && (
             <>
-              {renderPreconditionBuilder('前置生效条件 (IF · 可选)', '仅满足前置条件时才要求下方正向断言')}
-              <Card
-                size="small"
-                className="bg-slate-50 border-slate-200 mb-3"
-                title={<span className="text-xs font-bold">第二步：模式 B · 字段正向值域断言（成立则通过，不成立即拦截）</span>}
-              >
+              {renderPreconditionBuilder('生效条件（可选）', '仅满足前置条件时才要求下方正向断言')}
+              <FormSection title="允许的值">
                 <Row gutter={12}>
                   <Col span={8}>
                     <div className="text-xs text-gray-700 mb-1 font-medium">目标约束属性</div>
@@ -1389,7 +1261,7 @@ export const RuleDesignerDrawer: React.FC<RuleDesignerDrawerProps> = ({
                               key={p.label}
                               size="small"
                               type="link"
-                              className="p-0 text-[11px]"
+                              className="p-0 text-xs"
                               onClick={() => setAssertionConfig((prev) => ({ ...prev, regexPattern: p.value }))}
                             >
                               [{p.label}]
@@ -1423,7 +1295,7 @@ export const RuleDesignerDrawer: React.FC<RuleDesignerDrawerProps> = ({
                               : '允许取值白名单（回车添加多个值）'}
                           </span>
                           {targetDomainInfo && (
-                            <Tag color="blue" className="m-0 text-[10px]">
+                            <Tag color="blue" className="m-0 text-xs">
                               引用域：{targetDomainInfo.domainEntity} ({targetDomainInfo.options.length}项)
                             </Tag>
                           )}
@@ -1499,19 +1371,15 @@ export const RuleDesignerDrawer: React.FC<RuleDesignerDrawerProps> = ({
                     </div>
                   )}
                 </div>
-              </Card>
+              </FormSection>
             </>
           )}
 
           {/* ---------- 模式 C：条件联动与正向逻辑断言 ---------- */}
           {pattern === 'CONDITIONAL_LOGIC' && (
             <>
-              {renderPreconditionBuilder('前置触发条件 (IF)', '支持跨实体属性路径与字段间直接比较')}
-              <Card
-                size="small"
-                className="bg-slate-50 border-slate-200 mb-3"
-                title={<span className="text-xs font-bold">第二步：模式 C · 联动动作与正向逻辑断言 (THEN)</span>}
-              >
+              {renderPreconditionBuilder('触发条件', '支持跨实体属性路径与字段间直接比较')}
+              <FormSection title="条件满足时">
                 <Form.Item name="actionType" label="动作形式" initialValue="REQUIRE" className="mb-2.5">
                   <Radio.Group
                     buttonStyle="solid"
@@ -1552,7 +1420,7 @@ export const RuleDesignerDrawer: React.FC<RuleDesignerDrawerProps> = ({
                           正向成立的业务关系（表达式为 True 即通过校验，为 False 则阻断）：
                         </span>
                         {assertDomainInfo && conditionalAssertion.rightSource === 'literal' && (
-                          <Tag color="blue" className="m-0 text-[10px]">
+                          <Tag color="blue" className="m-0 text-xs">
                             已自动加载域值：{assertDomainInfo.domainEntityLabel} ({assertDomainInfo.options.length}项)
                           </Tag>
                         )}
@@ -1642,19 +1510,15 @@ export const RuleDesignerDrawer: React.FC<RuleDesignerDrawerProps> = ({
                     <Select showSearch options={ownFieldOptions} />
                   </Form.Item>
                 )}
-              </Card>
+              </FormSection>
             </>
           )}
 
           {/* ---------- 模式 D：智能补齐与清洗 ---------- */}
           {pattern === 'AUTO_FILL' && (
             <>
-              {renderPreconditionBuilder('触发前置条件 (IF · 可选)', '满足条件时执行下方自动清洗/补齐')}
-              <Card
-                size="small"
-                className="bg-emerald-50/40 border-emerald-200 mb-3"
-                title={<span className="text-xs font-bold text-emerald-900">第二步：模式 D · 智能补齐与文本格式清洗</span>}
-              >
+              {renderPreconditionBuilder('触发条件（可选）', '满足条件时执行下方自动清洗/补齐')}
+              <FormSection title="自动补齐与清洗">
                 <Row gutter={12}>
                   <Col span={8}>
                     <div className="text-xs text-gray-700 mb-1 font-medium">目标赋值 / 清洗属性</div>
@@ -1705,14 +1569,14 @@ export const RuleDesignerDrawer: React.FC<RuleDesignerDrawerProps> = ({
                     );
                   })()}
                 </Row>
-              </Card>
+              </FormSection>
             </>
           )}
 
           {/* 4. 业务提示文案 */}
           <Form.Item
             name="actionMessage"
-            label={pattern === 'AUTO_FILL' ? '清洗回显提示文案' : '业务失败提示与修复指引文案'}
+            label={pattern === 'AUTO_FILL' ? '清洗提示' : '校验失败提示'}
             rules={[{ required: true, message: '请配置清晰的业务提示文案' }]}
           >
             <Input placeholder="例如：重订购点不得高于安全库存，请核实库存水位配置" />
@@ -1722,15 +1586,14 @@ export const RuleDesignerDrawer: React.FC<RuleDesignerDrawerProps> = ({
           <Divider className="my-2.5" />
           <div className="bg-slate-50 p-2.5 rounded border border-slate-200 flex items-center justify-between">
             <div className="text-xs text-gray-700">
-              <Text strong>规则语义预览：</Text>
+              <Text strong>规则摘要：</Text>
               <span className="text-blue-700">{summarizeRuleLogic(previewRuleObj)}</span>
             </div>
             <Button size="small" type="link" icon={<CodeOutlined />} onClick={() => setActiveTab('preview')}>
-              查看完整 JSON Logic / SQL 下推
+              预览表达式
             </Button>
           </div>
         </Form>
-      )}
     </Drawer>
   );
 };

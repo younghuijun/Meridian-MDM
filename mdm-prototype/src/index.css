@@ -68,6 +68,44 @@ body,
   background: #8c96a3;
 }
 
+/* Enabled business states use the semantic success color, not the active theme's brand color. */
+.mdm-status-switch.ant-switch-checked,
+.mdm-status-switch.ant-switch-checked:not(.ant-switch-disabled):hover {
+  background: var(--mdm-success, #237b4b);
+}
+
+/* Native buttons keep keyboard focus behavior without browser chrome. */
+.mdm-inline-action {
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  font-size: inherit;
+}
+
+.mdm-inline-action:disabled {
+  cursor: default;
+}
+
+.mdm-explorer-toolbar {
+  container-type: inline-size;
+  flex-shrink: 0;
+}
+
+.mdm-explorer-toolbar > div > :not(.ant-input-affix-wrapper) {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+@container (max-width: 750px) {
+  .mdm-explorer-toolbar > div {
+    flex-wrap: wrap;
+  }
+  .mdm-explorer-toolbar .ant-input-affix-wrapper {
+    flex-basis: 100%;
+  }
+}
+
 /* Fill the Explorer member grid below the toolbars. Only the table body scrolls. */
 .mdm-member-grid,
 .mdm-member-grid .ant-spin-nested-loading,
@@ -123,3 +161,46 @@ body,
   overflow: hidden !important;
 }
 
+/* Long forms scroll within the dialog, keeping the title and actions in reach. */
+.ant-modal.mdm-form-modal {
+  top: 4vh;
+  padding-bottom: 0;
+}
+
+.mdm-form-modal .ant-modal-content {
+  display: flex;
+  flex-direction: column;
+  max-height: 92vh;
+  box-sizing: border-box;
+}
+
+.mdm-form-modal .ant-modal-body {
+  min-height: 0;
+  overflow: auto;
+  margin-inline: -8px;
+  padding: 4px 10px;
+}
+
+.mdm-form-modal .ant-modal-header,
+.mdm-form-modal .ant-modal-footer {
+  flex-shrink: 0;
+}
+
+.mdm-form-section {
+  min-width: 0;
+  padding-block: 4px;
+}
+
+.mdm-form-section + .mdm-form-section {
+  border-top: 1px solid var(--mdm-border);
+  padding-top: 14px;
+}
+
+.mdm-form-section > div:first-child h3 {
+  color: var(--mdm-text);
+  line-height: 22px;
+}
+
+.mdm-form-modal .ant-form-item {
+  margin-bottom: 14px;
+}

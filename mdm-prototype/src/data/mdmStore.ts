@@ -4,11 +4,9 @@ import type {
   AnnotationItem,
   AuditLogItem,
   BusinessRule,
-  EntityMeta,
   EtlPendingBatch,
   ImportBatch,
   MdsCollectionDef,
-  MdsCollectionMember,
   MemberRecord,
   ModelKey,
   ModelMeta,
@@ -27,7 +25,6 @@ import { deriveStagingTableName } from '../utils/importEngine';
 
 function normalizeRecords(rows: any[], entityKey: string): MemberRecord[] {
   return (rows || []).map((r, idx) => {
-    const validationPool = ['验证成功', '验证成功', '验证成功', '验证成功', '验证成功', '存在业务规则告警', '校验失败'];
     const inputPool = ['已发布', '已发布', '已发布', '待发布', '审批中'];
     const valStatus =
       idx % 13 === 7
@@ -967,7 +964,7 @@ export const INITIAL_BATCHES: ImportBatch[] = [
     id: 'IMP-20261223-009',
     batchNo: 'IMP-20261223-009',
     modelKey: 'Accounts',
-    versionId: 'fin-v1',
+    versionId: 'acc-v1',
     versionName: 'VERSION_1',
     importMethod: 'ETL',
     sourceSystem: 'ERP',
@@ -991,7 +988,7 @@ export const INITIAL_BATCHES: ImportBatch[] = [
     id: 'IMP-20261224-004',
     batchNo: 'IMP-20261224-004',
     modelKey: 'Accounts',
-    versionId: 'fin-v1',
+    versionId: 'acc-v1',
     versionName: 'VERSION_1',
     importMethod: 'FILE',
     sourceSystem: 'Excel附件导入',

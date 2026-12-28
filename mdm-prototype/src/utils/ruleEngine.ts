@@ -585,7 +585,6 @@ export function evaluateCondition(
       : value;
 
   const cleanVal = extractCleanValue(rawVal);
-  const targetVal = extractCleanValue(rightRaw);
 
   switch (operator) {
     case '==': {

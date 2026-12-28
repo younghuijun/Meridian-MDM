@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { Avatar, Button, ConfigProvider, Layout, Menu, Select, Space, Tag, Tooltip } from 'antd';
+import { useEffect, useState } from 'react';
+import { Avatar, Button, ConfigProvider, Layout, Menu, Select, Space, Tooltip } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
 import {
   ApartmentOutlined,
@@ -10,7 +10,6 @@ import {
   DatabaseOutlined,
   MenuFoldOutlined,
   MenuUnfoldOutlined,
-  SafetyOutlined,
   SettingOutlined,
   UserOutlined,
 } from '@ant-design/icons';
@@ -46,6 +45,7 @@ import type {
   ValidationLaunchRequest,
   ValidationRunReport,
 } from './types';
+import { VERSION_STATUS_LABELS } from './types';
 import { ExplorerModule } from './components/ExplorerModule';
 import { ModelingModule } from './components/ModelingModule';
 import { IntegrationModule } from './components/IntegrationModule';
@@ -303,18 +303,6 @@ export default function App() {
               style={{ background: 'transparent', borderRight: 0 }}
               onClick={(e) => setNavKey(e.key as NavKey)}
             />
-            <div className={`p-2 border-t border-white/10 flex ${collapsed ? 'justify-center' : 'justify-end'}`}>
-              <Button
-                type="text"
-                size="small"
-                icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
-                onClick={() => setCollapsed(!collapsed)}
-                className={`flex items-center justify-center ${themeSpec.siderTheme === 'dark' ? 'text-gray-400 hover:text-white' : 'text-gray-600 hover:text-gray-900'}`}
-                title={collapsed ? '展开侧边栏' : '折叠侧边栏'}
-              >
-                {!collapsed && <span className="text-xs ml-1">折叠导航</span>}
-              </Button>
-            </div>
           </div>
         </Sider>
 
@@ -354,30 +342,27 @@ export default function App() {
                     <span className="font-semibold text-sm whitespace-nowrap">主数据模型管理</span>
                     <span className="text-gray-300">/</span>
                     <div className="flex items-center gap-1.5">
-                      <span className="text-xs text-gray-500 whitespace-nowrap">模型:</span>
+                      <span className="text-xs text-gray-500 whitespace-nowrap">模型</span>
                       <Select
                         size="small"
                         value={activeModelKey}
-                        style={{ width: 195 }}
+                        style={{ width: 178 }}
                         onChange={handleModelChange}
                         options={Object.values(models).map((m) => ({
-                          label: m.cnName,
+                          label: m.cnName.split(' (')[0],
+                          title: m.cnName,
                           value: m.key,
                         }))}
                       />
                     </div>
                     <span className="text-gray-300">|</span>
-                    <Tag color="cyan" className="m-0 text-[11px]">
-                      实体设计器 (Studio)
-                    </Tag>
+                    <span className="text-gray-600">实体设计器</span>
                   </>
                 ) : (
                   <>
                     <span className="font-semibold text-sm whitespace-nowrap">主数据模型管理</span>
                     <span className="text-gray-300">/</span>
-                    <Tag color="blue" className="m-0 text-[11px] font-medium">
-                      模型列表
-                    </Tag>
+                    <span className="text-gray-600">模型列表</span>
                   </>
                 )}
               </div>
@@ -393,54 +378,55 @@ export default function App() {
                   title={collapsed ? '展开侧边导航' : '折叠侧边导航'}
                 />
                 <span className="font-semibold text-sm whitespace-nowrap shrink-0">{currentTitle}</span>
-                <span className="text-gray-300 shrink-0">|</span>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <span className="text-xs text-gray-500 whitespace-nowrap">模型:</span>
-                  <Select
-                    size="small"
-                    value={activeModelKey}
-                    style={{ width: 195 }}
-                    onChange={handleModelChange}
-                    options={Object.values(models).map((m) => ({
-                      label: m.cnName,
-                      value: m.key,
-                    }))}
-                  />
-                </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <span className="text-xs text-gray-500 whitespace-nowrap">版本:</span>
-                  <Select
-                    size="small"
-                    value={currentVersion.id}
-                    style={{ width: 165 }}
-                    onChange={setCurrentVersionId}
-                    options={modelVersions.map((v) => ({
-                      label: (
-                        <Space size={4}>
-                          <span className="font-mono text-xs">{v.name}</span>
-                          <Tag
-                            className="m-0 text-[10px]"
-                            color={v.status === 'Open' ? 'green' : v.status === 'Locked' ? 'orange' : 'default'}
-                          >
-                            {v.status}
-                          </Tag>
-                        </Space>
-                      ),
-                      value: v.id,
-                    }))}
-                  />
-                </div>
+                {navKey !== 'system' && (
+                  <>
+                    <span className="text-gray-300 shrink-0">|</span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span className="text-xs text-gray-500 whitespace-nowrap">模型</span>
+                      <Select
+                        size="small"
+                        value={activeModelKey}
+                        style={{ width: 178 }}
+                        onChange={handleModelChange}
+                        options={Object.values(models).map((m) => ({
+                          label: m.cnName.split(' (')[0],
+                          title: m.cnName,
+                          value: m.key,
+                        }))}
+                      />
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span className="text-xs text-gray-500 whitespace-nowrap">版本</span>
+                      <Select
+                        size="small"
+                        value={currentVersion.id}
+                        style={{ width: 235 }}
+                        onChange={setCurrentVersionId}
+                        options={modelVersions.map((v) => ({
+                          label: (
+                            <span className="flex items-center gap-1.5 text-xs" title={v.name}>
+                              <span className="font-mono truncate">{v.name}</span>
+                              <span className="shrink-0 text-gray-600">{VERSION_STATUS_LABELS[v.status]}</span>
+                            </span>
+                          ),
+                          value: v.id,
+                        }))}
+                      />
+                    </div>
+                  </>
+                )}
               </div>
             )}
 
             <div className="flex items-center gap-2.5 shrink-0 whitespace-nowrap">
-              <Tooltip title={themeSpec.description}>
+              <Tooltip title="切换主题">
                 <div className="flex items-center gap-1.5">
                   <BgColorsOutlined style={{ color: themeSpec.primary }} />
                   <Select
                     size="small"
                     value={themeKey}
-                    style={{ width: 148 }}
+                    aria-label="切换主题"
+                    style={{ width: 105 }}
                     onChange={(v) => setThemeKey(v as ThemeKey)}
                     options={Object.values(MDM_THEMES).map((t) => ({
                       label: (
@@ -449,7 +435,7 @@ export default function App() {
                             className="inline-block w-2.5 h-2.5 rounded-full"
                             style={{ background: t.primary }}
                           />
-                          <span>{t.name} ({t.badge})</span>
+                          <span>{t.name}</span>
                         </Space>
                       ),
                       value: t.key,
@@ -457,11 +443,12 @@ export default function App() {
                   />
                 </div>
               </Tooltip>
-              <Tooltip title="切换当前登录用户/角色视角，实时验证 RBAC 列级动态脱敏、防回写与单次揭秘审计">
+              <Tooltip title="切换原型用户，查看不同角色的权限和脱敏结果">
                 <div className="flex items-center gap-1.5">
                   <Avatar size={24} icon={<UserOutlined />} style={{ background: themeSpec.primary }} className="shrink-0" />
                   <Select
                     size="small"
+                    aria-label="切换原型用户"
                     value={currentUser?.id}
                     style={{ width: 196 }}
                     onChange={(uid) => setCurrentUserId(uid)}
@@ -474,18 +461,7 @@ export default function App() {
                           label: (
                             <Space size={4}>
                               <span className="font-medium text-xs">{u.displayName}</span>
-                              <Tag
-                                color={
-                                  r?.code === 'ROLE_SUPER_ADMIN'
-                                    ? 'blue'
-                                    : r?.buttonPerms.includes('unmask_view')
-                                      ? 'purple'
-                                      : 'orange'
-                                }
-                                className="m-0 text-[10px]"
-                              >
-                                {r?.name.split(' (')[0] || '访客'}
-                              </Tag>
+                              <span className="text-xs text-gray-600">{r?.name.split(' (')[0] || '访客'}</span>
                             </Space>
                           ),
                         };
@@ -499,6 +475,7 @@ export default function App() {
           <Content className="p-3 overflow-hidden" style={{ background: themeSpec.bodyBg }}>
             {navKey === 'explorer' && (
               <ExplorerModule
+                key={activeModelKey}
                 models={models}
                 modelKey={activeModelKey}
                 currentVersion={currentVersion}
@@ -563,12 +540,14 @@ export default function App() {
             )}
             {navKey === 'version' && (
               <VersionModule
+                key={activeModelKey}
                 modelKey={activeModelKey}
                 versions={versions}
                 onUpdateVersions={setVersions}
                 flags={flags}
                 onUpdateFlags={setFlags}
                 currentVersionId={currentVersion.id}
+                canCommit={currentRole?.code === 'ROLE_SUPER_ADMIN' || !!currentRole?.buttonPerms.includes('commit_version')}
                 onSelectVersion={(id) => {
                   setCurrentVersionId(id);
                   setNavKey('explorer');

@@ -1,9 +1,8 @@
+import { FormSection } from '../WorkControls';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Alert,
-  Badge,
   Button,
-  Card,
   Descriptions,
   Drawer,
   Modal,
@@ -17,15 +16,11 @@ import {
   message,
 } from 'antd';
 import {
-  ApiOutlined,
-  AuditOutlined,
   CheckCircleOutlined,
   CloseCircleOutlined,
-  CloudServerOutlined,
   CodeOutlined,
   CopyOutlined,
   KeyOutlined,
-  LockOutlined,
   PlayCircleOutlined,
   ReloadOutlined,
   SendOutlined,
@@ -328,12 +323,12 @@ export const SubscriptionPreviewDrawer: React.FC<SubscriptionPreviewDrawerProps>
     : `curl -X GET "${endpointUrl}?page=1&pageSize=10" \\
   -H "Accept: application/json"`;
 
-  const handleRunTest = (overrideKey?: string) => {
+  const handleRunTest = (overrideKey?: string, keys = apiKeys) => {
     const keyToUse = overrideKey !== undefined ? overrideKey : selectedTestKey;
     const resp = simulateWebApiRequest(
       normSub,
       keyToUse === '__NONE__' ? '' : keyToUse,
-      apiKeys,
+      keys,
       queryContext,
       1,
       10
@@ -385,7 +380,7 @@ export const SubscriptionPreviewDrawer: React.FC<SubscriptionPreviewDrawerProps>
         <Space size={4}>
           <span className="font-mono text-xs">{v}</span>
           {r.source === 'SANDBOX' && (
-            <Tag color="cyan" className="m-0 text-[10px] leading-4 px-1">
+            <Tag color="cyan" className="m-0 text-xs leading-4 px-1">
               沙箱
             </Tag>
           )}
@@ -400,7 +395,7 @@ export const SubscriptionPreviewDrawer: React.FC<SubscriptionPreviewDrawerProps>
         <div className="leading-snug">
           <div className="text-xs font-medium text-gray-800">{r.callerName}</div>
           {r.keyPrefix && (
-            <div className="text-[11px] font-mono text-gray-400">{r.keyPrefix}...</div>
+            <div className="text-xs font-mono text-gray-400">{r.keyPrefix}...</div>
           )}
         </div>
       ),
@@ -508,16 +503,7 @@ export const SubscriptionPreviewDrawer: React.FC<SubscriptionPreviewDrawerProps>
       onClose={onClose}
       width={940}
       destroyOnClose
-      title={
-        <Space size={8}>
-          <AuditOutlined className="text-blue-600" />
-          <span>API 调用审计与 Web API 调试：{normSub.name}</span>
-          <Badge
-            status={normSub.status === 'Active' ? 'success' : 'default'}
-            text={normSub.status === 'Active' ? '已启用' : '已禁用'}
-          />
-        </Space>
-      }
+      title={`订阅审计与调试：${normSub.name}（${normSub.status === 'Active' ? '已启用' : '已禁用'}）`}
     >
       <div className="flex flex-col gap-3">
         <Descriptions size="small" bordered column={3} className="bg-white">
@@ -526,20 +512,14 @@ export const SubscriptionPreviewDrawer: React.FC<SubscriptionPreviewDrawerProps>
           </Descriptions.Item>
           <Descriptions.Item label="主数据模型">{normSub.modelKey}</Descriptions.Item>
           <Descriptions.Item label="版本基准">
-            <Tag color="geekblue" className="m-0">
-              {previewResult.resolvedBindLabel}
-            </Tag>
+            {previewResult.resolvedBindLabel}
           </Descriptions.Item>
           <Descriptions.Item label="数据对象">
-            <Tag color={SUBSCRIPTION_OBJECT_META[normSub.objectType].badgeColor} className="m-0">
-              {SUBSCRIPTION_OBJECT_META[normSub.objectType].label}
-            </Tag>
+            {SUBSCRIPTION_OBJECT_META[normSub.objectType].label}
           </Descriptions.Item>
           <Descriptions.Item label="数据源">{previewResult.sourceLabel}</Descriptions.Item>
           <Descriptions.Item label="数据源格式">
-            <Tag color={previewResult.formatMeta.tagColor} className="m-0">
-              {previewResult.formatMeta.cnName} ({previewResult.formatMeta.enName})
-            </Tag>
+            {previewResult.formatMeta.cnName} ({previewResult.formatMeta.enName})
           </Descriptions.Item>
         </Descriptions>
 
@@ -550,29 +530,11 @@ export const SubscriptionPreviewDrawer: React.FC<SubscriptionPreviewDrawerProps>
           items={[
             {
               key: 'audit',
-              label: (
-                <Space size={4}>
-                  <AuditOutlined />
-                  <span>API 调用审计 ({auditLogs.length} 条)</span>
-                </Space>
-              ),
+              label: '调用审计',
               children: (
                 <div className="flex flex-col gap-2.5">
                   <div className="flex items-center justify-between flex-wrap gap-2">
-                    <Space size={12} className="text-xs">
-                      <Text type="secondary" className="text-xs">
-                        累计调用 <strong className="text-gray-800">{auditLogs.length}</strong> 次
-                      </Text>
-                      <Text type="secondary" className="text-xs">
-                        成功 <strong className="text-green-600">{successCount}</strong> 次
-                      </Text>
-                      <Text type="secondary" className="text-xs">
-                        拦截 <strong className="text-red-500">{deniedCount}</strong> 次
-                      </Text>
-                      <Text type="secondary" className="text-xs">
-                        累计返回 <strong className="text-blue-600">{totalReturnedRows}</strong> 条记录
-                      </Text>
-                    </Space>
+                    <Text type="secondary" className="text-xs">累计返回 {totalReturnedRows} 条记录</Text>
                     <Segmented
                       size="small"
                       value={auditFilter}
@@ -604,25 +566,11 @@ export const SubscriptionPreviewDrawer: React.FC<SubscriptionPreviewDrawerProps>
             },
             {
               key: 'sandbox',
-              label: (
-                <Space size={4}>
-                  <ApiOutlined />
-                  <span>
-                    Web API 鉴权沙箱（已授权 {boundActiveKeys.length} 个有效 API Key）
-                  </span>
-                </Space>
-              ),
+              label: 'API 调试',
               children: (
                 <div className="flex flex-col gap-3">
-                  <Alert
-                    type="info"
-                    showIcon
-                    icon={<LockOutlined />}
-                    className="text-xs"
-                    message="Web API 访问控制规则：外部调用方必须在请求头携带 X-API-Key，且该 API Key 处于启用状态并与当前订阅绑定授权，否则网关将拦截返回 401 / 403。沙箱发出的测试请求也会实时写入「API 调用审计」。"
-                  />
-
-                  <Card size="small" className="shadow-none bg-slate-50">
+                  <FormSection title={`模拟请求（${boundActiveKeys.length} 个有效凭证）`}>
+                    <div className="text-xs text-gray-500 mb-2">仅在本地模拟鉴权和响应，不发出网络请求。测试结果记入本次调用审计。</div>
                     <div className="flex flex-col gap-2.5">
                       <div className="flex items-center gap-2">
                         <Tag color="blue" className="m-0 font-mono font-semibold">
@@ -654,17 +602,17 @@ export const SubscriptionPreviewDrawer: React.FC<SubscriptionPreviewDrawerProps>
                           }}
                           options={[
                             {
-                              label: '🚫 不携带 X-API-Key 请求头（模拟匿名未授权请求 -> 401）',
+                              label: '不携带 X-API-Key（401）',
                               value: '__NONE__',
                             },
                             ...apiKeys.map((k) => {
                               const isBound = k.boundSubscriptionIds.includes(normSub.id);
                               const statusTag =
                                 k.status !== 'Active'
-                                  ? '⛔ 已禁用 -> 401'
+                                  ? '已禁用 · 401'
                                   : isBound
-                                  ? '✅ 已绑定授权 -> 200'
-                                  : '⚠️ 未绑定此订阅 -> 403';
+                                    ? '已授权'
+                                    : '未授权 · 403';
                               return {
                                 label: `${k.name} (${maskApiKeyDisplay(k.apiKey)}) [${statusTag}]`,
                                 value: k.apiKey,
@@ -678,22 +626,25 @@ export const SubscriptionPreviewDrawer: React.FC<SubscriptionPreviewDrawerProps>
                           icon={<PlayCircleOutlined />}
                           onClick={() => handleRunTest()}
                         >
-                          发送测试请求
+                          模拟请求
                         </Button>
                         {canQuickBind && (
                           <Button
                             size="small"
                             onClick={() => {
-                              onQuickBindApiKey!(selectedKeyObj!.id, normSub.id);
-                              setTimeout(() => handleRunTest(selectedTestKey), 0);
+                              const keyId = selectedKeyObj!.id;
+                              onQuickBindApiKey!(keyId, normSub.id);
+                              // 本次重试使用新授权，避免读取父组件更新前的凭证。
+                              handleRunTest(selectedTestKey, apiKeys.map((key) => key.id === keyId
+                                ? { ...key, boundSubscriptionIds: [...key.boundSubscriptionIds, normSub.id] } : key));
                             }}
                           >
-                            一键绑定该 Key 并重试
+                            授权并重试
                           </Button>
                         )}
                       </div>
                     </div>
-                  </Card>
+                  </FormSection>
 
                   <div>
                     <div className="flex items-center justify-between mb-1">
@@ -749,15 +700,10 @@ export const SubscriptionPreviewDrawer: React.FC<SubscriptionPreviewDrawerProps>
                 ? [
                     {
                       key: 'mq',
-                      label: (
-                        <Space size={4}>
-                          <CloudServerOutlined />
-                          <span>MQ 投递日志与补推 ({mqLogs.length} 条)</span>
-                        </Space>
-                      ),
+                      label: `MQ 投递 (${mqLogs.length})`,
                       children: (
                         <div className="flex flex-col gap-3">
-                          <div className="flex items-center justify-between flex-wrap gap-2 bg-purple-50/60 border border-purple-100 rounded p-2.5">
+                          <div className="flex items-center justify-between flex-wrap gap-2">
                             <Space size={10} wrap className="text-xs">
                               <Tag color="purple" className="m-0">
                                 {boundMqConnector
@@ -795,7 +741,7 @@ export const SubscriptionPreviewDrawer: React.FC<SubscriptionPreviewDrawerProps>
                                 icon={<ReloadOutlined />}
                                 onClick={() => handleSimulateMqPush('MANUAL_REPLAY')}
                               >
-                                手工全量补推
+                                模拟全量补推
                               </Button>
                             </Space>
                           </div>
@@ -827,7 +773,7 @@ export const SubscriptionPreviewDrawer: React.FC<SubscriptionPreviewDrawerProps>
                                         ? 'purple'
                                         : 'blue'
                                     }
-                                    className="m-0 font-mono text-[11px]"
+                                    className="m-0 font-mono text-xs"
                                   >
                                     {t}
                                   </Tag>
@@ -904,7 +850,7 @@ export const SubscriptionPreviewDrawer: React.FC<SubscriptionPreviewDrawerProps>
                                         icon={<ReloadOutlined />}
                                         onClick={() => handleRetryMqLog(r)}
                                       >
-                                        一键重投
+                                        模拟重投
                                       </Button>
                                     )}
                                   </Space>
@@ -923,6 +869,7 @@ export const SubscriptionPreviewDrawer: React.FC<SubscriptionPreviewDrawerProps>
       </div>
 
       <Modal
+        className="mdm-form-modal"
         open={Boolean(inspectMqLog)}
         onCancel={() => setInspectMqLog(null)}
         footer={null}
