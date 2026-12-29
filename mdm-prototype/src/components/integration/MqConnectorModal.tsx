@@ -119,11 +119,11 @@ export const MqConnectorModal: React.FC<MqConnectorModalProps> = ({
             className="col-span-4 mb-2.5"
           >
             <Select
-              options={([
+              options={[
                 { label: 'Apache Kafka', value: 'KAFKA' },
-                { label: 'RabbitMQ', value: 'RABBITMQ' },
-                { label: 'Apache RocketMQ', value: 'ROCKETMQ' },
-              ] as const).map((o) => ({ label: o.label, value: o.value }))}
+                { label: 'RabbitMQ（后续支持）', value: 'RABBITMQ', disabled: true },
+                { label: 'Apache RocketMQ（后续支持）', value: 'ROCKETMQ', disabled: true },
+              ]}
             />
           </Form.Item>
           <Form.Item
