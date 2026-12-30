@@ -102,6 +102,18 @@ public class ExplorerController {
         return ApiResponse.ok(explorerService.saveMember(modelKey, entityKey, versionId, req));
     }
 
+    @Operation(summary = "单次揭秘查看敏感字段明文（校验 unmask_view 权限并强制写入 UNMASK_VIEW 审计日志）")
+    @PostMapping("/models/{modelKey}/entities/{entityKey}/members/{code}/reveal")
+    public ApiResponse<java.util.Map<String, Object>> revealField(
+            @PathVariable String modelKey,
+            @PathVariable String entityKey,
+            @PathVariable String code,
+            @RequestBody RevealFieldReq req) {
+        return ApiResponse.ok(explorerService.revealMemberField(
+                modelKey, entityKey, req.getVersionId(), code, req.getFieldName(), req.getReason()
+        ));
+    }
+
     @Operation(summary = "单条成员立即重算业务规则校验")
     @PostMapping("/models/{modelKey}/entities/{entityKey}/members/{muid}/revalidate")
     public ApiResponse<Map<String, Object>> revalidateSingle(
@@ -228,5 +240,12 @@ public class ExplorerController {
         private List<String> muids;
         private boolean active;
         private String operator;
+    }
+
+    @Data
+    public static class RevealFieldReq {
+        private String versionId;
+        private String fieldName;
+        private String reason;
     }
 }

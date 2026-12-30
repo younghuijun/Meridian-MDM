@@ -45,6 +45,7 @@ import {
   DownloadOutlined,
   EditOutlined,
   ExclamationCircleOutlined,
+  EyeInvisibleOutlined,
   EyeOutlined,
   FileExcelOutlined,
   FilterOutlined,
@@ -74,9 +75,12 @@ import type {
   ModelKey,
   ModelMeta,
   MdmVersion,
+  RoleItem,
   TransactionRecord,
+  UserItem,
   ValidationLaunchRequest,
 } from '../types';
+import { canRoleRevealField } from '../utils/securityMask';
 import {
   AutoFillChange,
   DIMENSION_META,
@@ -118,6 +122,10 @@ interface ExplorerModuleProps {
   } | null;
   onConsumeFocusRequest?: () => void;
   validationRefreshToken?: number;
+  currentUser?: UserItem;
+  currentRole?: RoleItem;
+  securityContextToken?: number;
+  onAuditLogged?: () => void;
 }
 
 function formatNumberValue(val: any, precision: number = 2, maskFormat?: string): string {
@@ -491,7 +499,48 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
   explorerFocusRequest,
   onConsumeFocusRequest,
   validationRefreshToken,
+  currentUser,
+  currentRole,
+  securityContextToken,
+  onAuditLogged,
 }) => {
+  const canRevealSensitive = canRoleRevealField(currentRole);
+  const [revealedMap, setRevealedMap] = useState<Record<string, string>>({});
+  const [revealingKey, setRevealingKey] = useState<string | null>(null);
+
+  const handleToggleReveal = async (
+    targetEntityKey: string,
+    record: MemberRecord,
+    fieldName: string
+  ) => {
+    const cacheKey = `${targetEntityKey}:${record.Code}:${fieldName}`;
+    if (revealedMap[cacheKey] !== undefined) {
+      setRevealedMap((prev) => {
+        const next = { ...prev };
+        delete next[cacheKey];
+        return next;
+      });
+      return;
+    }
+    setRevealingKey(cacheKey);
+    try {
+      const res = await explorerApi.revealField(modelKey, targetEntityKey, record.Code, {
+        versionId: currentVersion.id,
+        fieldName,
+        reason: `用户 ${currentUser?.displayName || '当前用户'} 在主数据浏览器单次揭秘查看`,
+      });
+      setRevealedMap((prev) => ({
+        ...prev,
+        [cacheKey]: res.plainValue !== null && res.plainValue !== undefined ? String(res.plainValue) : '',
+      }));
+      message.success(`已单次揭秘 ${fieldName} 明文，并写入 UNMASK_VIEW 审计日志`);
+      onAuditLogged?.();
+    } catch (err: any) {
+      message.error(`揭秘失败：${err?.message || '无权查看明文 (缺少 unmask_view 权限)'}`);
+    } finally {
+      setRevealingKey(null);
+    }
+  };
   const modelMeta =
     (models && models[modelKey]) ||
     MODEL_META[modelKey] ||
@@ -788,10 +837,14 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
   ]);
 
   useEffect(() => {
+    setRevealedMap({});
+  }, [securityContextToken, modelKey, activeEntity.entityKey, currentVersion.id]);
+
+  useEffect(() => {
     if (viewMode === 'grid') {
       fetchGridMembers();
     }
-  }, [viewMode, fetchGridMembers, validationRefreshToken]);
+  }, [viewMode, fetchGridMembers, validationRefreshToken, securityContextToken]);
 
   // 响应校验报告下钻定位请求（切换实体 / 过滤失败状态 / 打开目标成员问题明细抽屉）
   useEffect(() => {
@@ -929,7 +982,7 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
     if (viewMode === 'derived') {
       fetchDhLeafMembers();
     }
-  }, [viewMode, fetchDhLeafMembers]);
+  }, [viewMode, fetchDhLeafMembers, securityContextToken]);
 
   // 4. 加载 MDS 集合（集合视图）
   const fetchCollections = useCallback(async () => {
@@ -1800,8 +1853,45 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
             : attr.displayWidth
           : 150,
         ellipsis: true,
-        render: (val) => {
+        render: (val, rec) => {
           if (val === null || val === undefined || val === '') return <Text type="secondary">-</Text>;
+
+          const maskedFields: string[] = Array.isArray(rec.$MaskedFields$) ? rec.$MaskedFields$ : [];
+          const isMasked = maskedFields.includes(attr.name);
+          if (isMasked) {
+            const cacheKey = `${activeEntity.entityKey}:${rec.Code}:${attr.name}`;
+            const revealedVal = revealedMap[cacheKey];
+            const isRevealed = revealedVal !== undefined;
+            return (
+              <Space size={4} className="items-center">
+                <Tag color={isRevealed ? 'green' : 'purple'} className="m-0 font-mono text-xs">
+                  {isRevealed ? revealedVal : String(val)}
+                </Tag>
+                <Tooltip
+                  title={
+                    isRevealed
+                      ? '点击隐藏明文'
+                      : canRevealSensitive
+                        ? '单次揭秘查看明文（将写入 UNMASK_VIEW 审计日志）'
+                        : '当前角色未授予 unmask_view 单次揭秘权限'
+                  }
+                >
+                  <Button
+                    type="text"
+                    size="small"
+                    loading={revealingKey === cacheKey}
+                    className="p-0 h-auto text-purple-600"
+                    icon={isRevealed ? <EyeInvisibleOutlined /> : <EyeOutlined />}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleToggleReveal(activeEntity.entityKey, rec, attr.name);
+                    }}
+                  />
+                </Tooltip>
+              </Space>
+            );
+          }
+
           if (attr.kind === 'domain') return <Tag className="m-0">{String(val)}</Tag>;
 
           if (attr.dataType === 'Number') {
@@ -1899,7 +1989,7 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
     };
 
     return [...baseCols, ...attrCols, ...sysCols, actionCol];
-  }, [activeEntity, hiddenCols, isReadOnly, gridSortField, gridSortOrder]);
+  }, [activeEntity, hiddenCols, isReadOnly, gridSortField, gridSortOrder, revealedMap, revealingKey, canRevealSensitive]);
 
   const dhColumns: ColumnsType<MemberRecord> = useMemo(() => {
     const getDhSortProps = (field: string) => ({
@@ -1974,8 +2064,45 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
             : attr.displayWidth
           : 140,
         ellipsis: true,
-        render: (val) => {
+        render: (val, rec) => {
           if (val === null || val === undefined || val === '') return <Text type="secondary">-</Text>;
+
+          const maskedFields: string[] = Array.isArray(rec.$MaskedFields$) ? rec.$MaskedFields$ : [];
+          const isMasked = maskedFields.includes(attr.name);
+          if (isMasked) {
+            const cacheKey = `${dhLeafEntity.entityKey}:${rec.Code}:${attr.name}`;
+            const revealedVal = revealedMap[cacheKey];
+            const isRevealed = revealedVal !== undefined;
+            return (
+              <Space size={4} className="items-center">
+                <Tag color={isRevealed ? 'green' : 'purple'} className="m-0 font-mono text-xs">
+                  {isRevealed ? revealedVal : String(val)}
+                </Tag>
+                <Tooltip
+                  title={
+                    isRevealed
+                      ? '点击隐藏明文'
+                      : canRevealSensitive
+                        ? '单次揭秘查看明文（将写入 UNMASK_VIEW 审计日志）'
+                        : '当前角色未授予 unmask_view 单次揭秘权限'
+                  }
+                >
+                  <Button
+                    type="text"
+                    size="small"
+                    loading={revealingKey === cacheKey}
+                    className="p-0 h-auto text-purple-600"
+                    icon={isRevealed ? <EyeInvisibleOutlined /> : <EyeOutlined />}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleToggleReveal(dhLeafEntity.entityKey, rec, attr.name);
+                    }}
+                  />
+                </Tooltip>
+              </Space>
+            );
+          }
+
           if (attr.kind === 'domain') return <Tag className="m-0">{String(val)}</Tag>;
           if (attr.dataType === 'Number') {
             return (
@@ -2059,10 +2186,27 @@ export const ExplorerModule: React.FC<ExplorerModuleProps> = ({
     const sysCols = buildSystemColumns(hiddenCols, dhSortField, dhSortOrder);
 
     return [...baseCols, ...attrCols, ...sysCols, actionCol];
-  }, [dhLeafEntity, hiddenCols, isReadOnly, dhSortField, dhSortOrder]);
+  }, [dhLeafEntity, hiddenCols, isReadOnly, dhSortField, dhSortOrder, revealedMap, revealingKey, canRevealSensitive]);
 
   const renderFormField = (attr: AttributeDef) => {
-    const disabled = isReadOnly || drawerMode === 'view' || (drawerMode === 'edit' && attr.isPrimaryKey);
+    const isMaskedField =
+      drawerMode !== 'create' &&
+      Array.isArray(editingRecord?.$MaskedFields$) &&
+      editingRecord.$MaskedFields$.includes(attr.name);
+    const disabled =
+      isReadOnly ||
+      drawerMode === 'view' ||
+      (drawerMode === 'edit' && attr.isPrimaryKey) ||
+      isMaskedField;
+    if (isMaskedField) {
+      return (
+        <Input
+          disabled
+          prefix={<LockOutlined className="text-purple-500" />}
+          placeholder="受 RBAC 脱敏防回写保护"
+        />
+      );
+    }
     if (attr.kind === 'domain' && attr.domainEntity) {
       const opts = getDomainOptions(attr);
       const modelTag =

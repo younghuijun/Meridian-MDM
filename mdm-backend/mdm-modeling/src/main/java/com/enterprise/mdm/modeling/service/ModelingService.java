@@ -651,6 +651,9 @@ public class ModelingService {
         MdmAttribute saved = saveAttributeInternal(entity, req, req.getSortOrder() != null ? req.getSortOrder() : nextOrder);
         dynamicDdlService.addAttributeColumn(entity.getTableName(), saved);
         dynamicDdlService.addStagingAttributeColumn(dynamicDdlService.resolveStagingTableName(entity), saved);
+        if (Boolean.TRUE.equals(saved.getEncrypted())) {
+            dynamicDdlService.backfillEncryptedColumn(entity.getTableName(), saved);
+        }
         return saved;
     }
 
@@ -710,7 +713,21 @@ public class ModelingService {
         existing.setDateFormat(req.getDateFormat());
         if (req.getDisplayWidth() != null) existing.setDisplayWidth(req.getDisplayWidth());
         if (req.getDefaultValue() != null) existing.setDefaultValue(req.getDefaultValue());
-        if (req.getMaskRule() != null) existing.setMaskRule(req.getMaskRule());
+        if (!isCore) {
+            if (req.getSecurityLevel() != null && !req.getSecurityLevel().isBlank()) {
+                existing.setSecurityLevel(req.getSecurityLevel().trim().toUpperCase(Locale.ROOT));
+            }
+            if ("CONFIDENTIAL".equalsIgnoreCase(existing.getSecurityLevel())) {
+                existing.setEncrypted(true);
+            } else if (req.getEncrypted() != null) {
+                existing.setEncrypted(req.getEncrypted());
+            }
+            if (req.getMaskRule() != null) existing.setMaskRule(req.getMaskRule());
+        } else {
+            existing.setSecurityLevel("PUBLIC");
+            existing.setEncrypted(false);
+            existing.setMaskRule("none");
+        }
         if (req.getAttrGroup() != null) existing.setAttrGroup(req.getAttrGroup());
 
         if ("Code".equals(attrName)) {
@@ -729,6 +746,9 @@ public class ModelingService {
         attributeMapper.updateById(existing);
         dynamicDdlService.addAttributeColumn(entity.getTableName(), existing);
         dynamicDdlService.addStagingAttributeColumn(dynamicDdlService.resolveStagingTableName(entity), existing);
+        if (Boolean.TRUE.equals(existing.getEncrypted())) {
+            dynamicDdlService.backfillEncryptedColumn(entity.getTableName(), existing);
+        }
         return existing;
     }
 
@@ -817,7 +837,13 @@ public class ModelingService {
         attr.setDateFormat(req.getDateFormat());
         attr.setDisplayWidth(req.getDisplayWidth() != null ? req.getDisplayWidth() : 50);
         attr.setDefaultValue(req.getDefaultValue());
-        attr.setMaskRule(req.getMaskRule() != null ? req.getMaskRule() : "none");
+        boolean isCoreAttr = "Code".equalsIgnoreCase(req.getName()) || "Name".equalsIgnoreCase(req.getName());
+        String secLevel = isCoreAttr ? "PUBLIC" : (req.getSecurityLevel() != null && !req.getSecurityLevel().isBlank()
+                ? req.getSecurityLevel().trim().toUpperCase(Locale.ROOT) : "PUBLIC");
+        boolean enc = !isCoreAttr && ("CONFIDENTIAL".equalsIgnoreCase(secLevel) || Boolean.TRUE.equals(req.getEncrypted()));
+        attr.setSecurityLevel(secLevel);
+        attr.setEncrypted(enc);
+        attr.setMaskRule(isCoreAttr ? "none" : (req.getMaskRule() != null ? req.getMaskRule() : "none"));
         attr.setAttrGroup(req.getAttrGroup() != null ? req.getAttrGroup() : "基本信息");
         attr.setIsPrimaryKey(Boolean.TRUE.equals(req.getIsPrimaryKey()));
         attr.setIsUnique(Boolean.TRUE.equals(req.getIsUnique()));

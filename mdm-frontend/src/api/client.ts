@@ -12,6 +12,34 @@ export interface PageResult<T> {
   size: number;
 }
 
+export interface MdmSecurityHeaders {
+  token?: string;
+  roleId?: string;
+  username?: string;
+}
+
+let currentSecurityHeaders: MdmSecurityHeaders = {};
+
+export function setMdmSecurityHeaders(patch: MdmSecurityHeaders) {
+  currentSecurityHeaders = { ...patch };
+}
+
+export function getMdmSecurityHeaders(): MdmSecurityHeaders {
+  return { ...currentSecurityHeaders };
+}
+
+function applySecurityHeaders(headers: Headers) {
+  if (currentSecurityHeaders.token && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${currentSecurityHeaders.token}`);
+  }
+  if (currentSecurityHeaders.roleId && !headers.has('X-Mdm-Role-Id')) {
+    headers.set('X-Mdm-Role-Id', currentSecurityHeaders.roleId);
+  }
+  if (currentSecurityHeaders.username && !headers.has('X-Mdm-Username')) {
+    headers.set('X-Mdm-Username', currentSecurityHeaders.username);
+  }
+}
+
 export function buildQueryString(params?: Record<string, any>): string {
   if (!params) return '';
   const search = new URLSearchParams();
@@ -26,6 +54,7 @@ export function buildQueryString(params?: Record<string, any>): string {
 
 export async function apiRequest<T>(url: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers || {});
+  applySecurityHeaders(headers);
   if (init?.body && !(init.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
@@ -52,6 +81,7 @@ export async function apiDownload(
   fallbackFilename: string
 ): Promise<void> {
   const headers = new Headers(init?.headers || {});
+  applySecurityHeaders(headers);
   if (init?.body && !(init.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }

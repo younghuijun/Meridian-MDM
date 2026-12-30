@@ -24,6 +24,8 @@ public class MdmAttribute {
     private String dateFormat;
     private Integer displayWidth;
     private String defaultValue;
+    private String securityLevel;
+    private Boolean encrypted;
     private String maskRule;
     private String attrGroup;
     private Boolean isPrimaryKey;

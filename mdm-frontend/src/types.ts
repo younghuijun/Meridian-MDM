@@ -81,6 +81,18 @@ export type AttributeDataType =
   | 'String'
   | 'Date';
 
+export type SecurityLevel = 'PUBLIC' | 'INTERNAL' | 'SENSITIVE' | 'CONFIDENTIAL';
+
+export type MaskRuleType =
+  | 'none'
+  | 'phone'
+  | 'amount'
+  | 'idcard'
+  | 'bankcard'
+  | 'email'
+  | 'cn_name'
+  | 'address';
+
 export interface AttributeDef {
   id?: number;
   entityId?: number;
@@ -97,7 +109,9 @@ export interface AttributeDef {
   dateFormat?: string;
   displayWidth?: number;
   defaultValue?: string;
-  maskRule?: 'none' | 'phone' | 'amount' | 'idcard';
+  securityLevel?: SecurityLevel;
+  encrypted?: boolean;
+  maskRule?: MaskRuleType;
   attrGroup?: '基本信息' | '业务属性' | '扩展属性' | string;
   isPrimaryKey?: boolean;
   isUnique?: boolean;
@@ -135,6 +149,7 @@ export interface MemberRecord {
   $CreatedAt$?: string;
   $UpdatedBy$?: string;
   $UpdatedAt$?: string;
+  $MaskedFields$?: string[];
   Code: string;
   Name: string;
   memberType?: 'Leaf' | 'Consolidated';
@@ -374,18 +389,55 @@ export interface PushTarget {
   endpoint: string;
   viewCode: string;
   frequency: '实时推送' | '每小时' | '每日 02:00';
+  authType?: 'NONE' | 'BEARER' | 'API_KEY' | 'BASIC' | string;
+  authSecret?: string;
+  authSecretMasked?: string;
   lastStatus: 'SUCCESS' | 'DELAYED' | 'FAILED';
   lastPushTime: string;
   lastCount: number;
 }
 
+export interface SubscriptionApiKey {
+  id: string;
+  consumerName: string;
+  keyPrefix: string;
+  allowedViews: string[];
+  status: 'ACTIVE' | 'REVOKED';
+  createdAt?: string;
+  lastUsedAt?: string;
+}
+
+export interface AuditLogItem {
+  id: number | string;
+  username: string;
+  action: string;
+  resource: string;
+  detail: string;
+  ip?: string;
+  createdAt: string;
+}
+
+export interface MdmSecurityContextDto {
+  userId?: string;
+  username: string;
+  displayName?: string;
+  roleIds?: string[];
+  roleCodes?: string[];
+  superAdmin?: boolean;
+  buttonPerms?: string[];
+  entityMaskedAttrs?: Record<string, string[]>;
+}
+
 export interface OrgNode {
   key: string;
+  parentKey?: string;
   title: string;
   code: string;
-  type: '集团' | '事业部' | '子公司' | '部门';
+  type?: '集团' | '事业部' | '子公司' | '部门' | string;
+  orgType?: string;
   leader: string;
   memberCount: number;
+  sortOrder?: number;
   children?: OrgNode[];
 }
 

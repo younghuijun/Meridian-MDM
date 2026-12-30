@@ -2,6 +2,7 @@ package com.enterprise.mdm.bootstrap.init;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.enterprise.mdm.common.constant.MdmConstants;
+import com.enterprise.mdm.common.util.CryptoService;
 import com.enterprise.mdm.explorer.service.ExplorerService;
 import com.enterprise.mdm.integration.entity.MdmImportBatch;
 import com.enterprise.mdm.integration.entity.MdmPushTarget;
@@ -49,6 +50,7 @@ public class MdmDataInitializer implements ApplicationRunner {
     private final RuleEngineService ruleEngineService;
     private final ExplorerService explorerService;
     private final SystemService systemService;
+    private final CryptoService cryptoService;
     private final MdmImportBatchMapper batchMapper;
     private final MdmSubscriptionViewMapper subViewMapper;
     private final MdmPushTargetMapper pushTargetMapper;
@@ -69,8 +71,9 @@ public class MdmDataInitializer implements ApplicationRunner {
         if (!seedEnabled) return;
         Long count = modelMapper.selectCount(new LambdaQueryWrapper<>());
         if (count != null && count > 0) {
-            log.info("MDM metadata already initialized ({} models). Checking sample records...", count);
+            log.info("MDM metadata already initialized ({} models). Checking sample records and security seed...", count);
             seedSampleRecords();
+            ensureSecurityDefaultsSeeded();
             return;
         }
         log.info("Initializing MDM metadata, dynamic physical tables, rules, versions, and sample records...");
@@ -79,6 +82,7 @@ public class MdmDataInitializer implements ApplicationRunner {
         seedSampleRecords();
         seedBusinessRules();
         seedIntegrationAndSystem();
+        ensureSecurityDefaultsSeeded();
         log.info("MDM initial seed completed successfully.");
     }
 
@@ -102,7 +106,7 @@ public class MdmDataInitializer implements ApplicationRunner {
                         attr("Class", "产品等级", "domain", "DomainRef", "Class", false, false, "业务属性", "none"),
                         attr("Style", "款式", "domain", "DomainRef", "Style", false, false, "业务属性", "none"),
                         attr("Country", "原产国", "domain", "DomainRef", "Country", false, false, "业务属性", "none"),
-                        attr("StandardCost", "标准成本", "free", "Number", null, false, false, "业务属性", "amount"),
+                        attr("StandardCost", "标准成本", "free", "Number", null, false, false, "业务属性", "amount", "SENSITIVE", false),
                         attr("MSRP", "建议零售价 (MSRP)", "free", "Number", null, false, false, "业务属性", "none"),
                         attr("SafetyStockLevel", "安全库存", "free", "Number", null, false, true, "业务属性", "none"),
                         attr("ReorderPoint", "重订购点", "free", "Number", null, false, false, "业务属性", "none"),
@@ -284,14 +288,24 @@ public class MdmDataInitializer implements ApplicationRunner {
                         String col = ddlService.resolveColumnName(attr);
                         if (ddlService.isSystemReservedColumn(col)) continue;
                         if (r.containsKey(attr.getName()) && r.get(attr.getName()) != null) {
-                            cols.add(col);
-                            ph.add("?");
                             Object v = r.get(attr.getName());
-                            if ("Number".equalsIgnoreCase(attr.getDataType())) {
-                                String s = String.valueOf(v).trim();
-                                vals.add(s.isEmpty() ? null : new BigDecimal(s));
+                            if (Boolean.TRUE.equals(attr.getEncrypted())) {
+                                String plainStr = String.valueOf(v);
+                                cols.add(col);
+                                ph.add("?");
+                                vals.add(plainStr.isBlank() ? null : cryptoService.encrypt(plainStr));
+                                cols.add(ddlService.resolveBlindIndexColumnName(attr));
+                                ph.add("?");
+                                vals.add(plainStr.isBlank() ? null : cryptoService.blindIndex(plainStr));
                             } else {
-                                vals.add(String.valueOf(v));
+                                cols.add(col);
+                                ph.add("?");
+                                if ("Number".equalsIgnoreCase(attr.getDataType())) {
+                                    String s = String.valueOf(v).trim();
+                                    vals.add(s.isEmpty() ? null : new BigDecimal(s));
+                                } else {
+                                    vals.add(String.valueOf(v));
+                                }
                             }
                         }
                     }
@@ -442,13 +456,14 @@ public class MdmDataInitializer implements ApplicationRunner {
         adminRole.setCode("ROLE_SUPER_ADMIN");
         adminRole.setDescription("拥有全部模型建模、版本封版、集成发布与系统安全管理权限");
         adminRole.setMenuPerms("[\"explorer\",\"modeling\",\"integration\",\"version\",\"system\"]");
-        adminRole.setButtonPerms("[\"create\",\"edit\",\"delete\",\"approve\",\"export\",\"commit_version\"]");
+        adminRole.setButtonPerms("[\"create\",\"edit\",\"delete\",\"approve\",\"export\",\"commit_version\",\"unmask_view\",\"unmask_all\"]");
         adminRole.setEntityPerms("{\"Product\":{\"access\":\"READ_WRITE\",\"maskedAttrs\":[]},\"ChartOfAccounts\":{\"access\":\"READ_WRITE\",\"maskedAttrs\":[]}}");
         adminRole.setRowFilterRule("ALL_ROWS");
         systemService.saveRole(adminRole);
 
         // Admin User (password: admin123)
         SysUser admin = new SysUser();
+        admin.setId("u1");
         admin.setUsername("admin");
         admin.setDisplayName("张明远 (系统管理员)");
         admin.setEmail("admin@huachen.cn");
@@ -456,6 +471,120 @@ public class MdmDataInitializer implements ApplicationRunner {
         admin.setRoleIds("[\"role-admin\"]");
         admin.setStatus("ACTIVE");
         systemService.saveUser(admin, "admin123");
+    }
+
+    /**
+     * 幂等确保数据安全分级示例、多角色（含脱敏/单次揭秘权限差异）与多用户已初始化，便于存量数据库平滑升级与前端切换体验
+     */
+    private void ensureSecurityDefaultsSeeded() {
+        try {
+            // 确保 Product.StandardCost 升级为 L3 敏感 (SENSITIVE) + amount 脱敏规则
+            jdbcTemplate.update(
+                    "UPDATE mdm_attribute SET security_level = 'SENSITIVE', mask_rule = 'amount' " +
+                            "WHERE name = 'StandardCost' AND (security_level IS NULL OR security_level = 'PUBLIC')"
+            );
+
+            // 确保更多组织节点存在
+            Map<String, SysOrg> existingOrgs = new HashMap<>();
+            collectOrgs(systemService.getOrgTree(), existingOrgs);
+            if (!existingOrgs.containsKey("org-mdm")) {
+                SysOrg mdm = new SysOrg();
+                mdm.setKey("org-mdm");
+                mdm.setParentKey("org-dg");
+                mdm.setTitle("主数据管理部 (MDM)");
+                mdm.setCode("SEC-MDM");
+                mdm.setOrgType("部门");
+                mdm.setLeader("李思琪");
+                mdm.setMemberCount(18);
+                mdm.setSortOrder(3);
+                systemService.saveOrg(mdm);
+            }
+            if (!existingOrgs.containsKey("org-fin")) {
+                SysOrg fin = new SysOrg();
+                fin.setKey("org-fin");
+                fin.setParentKey("org-root");
+                fin.setTitle("集团财务共享中心");
+                fin.setCode("DEPT-FIN");
+                fin.setOrgType("事业部");
+                fin.setLeader("王建国");
+                fin.setMemberCount(145);
+                fin.setSortOrder(4);
+                systemService.saveOrg(fin);
+            }
+
+            // 补齐多角色及按钮权限
+            Map<String, SysRole> roleMap = new HashMap<>();
+            for (SysRole r : systemService.listRoles()) {
+                roleMap.put(r.getId(), r);
+            }
+            SysRole adminRole = roleMap.get("role-admin");
+            if (adminRole != null && (adminRole.getButtonPerms() == null || !adminRole.getButtonPerms().contains("unmask_all"))) {
+                adminRole.setButtonPerms("[\"create\",\"edit\",\"delete\",\"approve\",\"export\",\"commit_version\",\"unmask_view\",\"unmask_all\"]");
+                systemService.saveRole(adminRole);
+            }
+            if (!roleMap.containsKey("role-steward")) {
+                SysRole steward = new SysRole();
+                steward.setId("role-steward");
+                steward.setName("产品主数据专员 (Data Steward)");
+                steward.setCode("ROLE_PRODUCT_STEWARD");
+                steward.setDescription("负责产品主数据维护，标准成本字段默认脱敏，但具备单次揭秘审计权限 (unmask_view)");
+                steward.setMenuPerms("[\"explorer\",\"integration\",\"version\"]");
+                steward.setButtonPerms("[\"create\",\"edit\",\"export\",\"unmask_view\"]");
+                steward.setEntityPerms("{\"Product\":{\"access\":\"READ_WRITE\",\"maskedAttrs\":[\"StandardCost\"]},\"ChartOfAccounts\":{\"access\":\"READ_ONLY\",\"maskedAttrs\":[]}}");
+                steward.setRowFilterRule("ProductLine IN ('Mountain', 'Road', 'Touring', 'NA')");
+                systemService.saveRole(steward);
+            }
+            if (!roleMap.containsKey("role-fin")) {
+                SysRole finRole = new SysRole();
+                finRole.setId("role-fin");
+                finRole.setName("外部访客/受限审计员 (Restricted Auditor)");
+                finRole.setCode("ROLE_FIN_AUDITOR");
+                finRole.setDescription("对产品成本等敏感字段强制脱敏且无单次揭秘权限 (验证 403 拦截与防回写保护)");
+                finRole.setMenuPerms("[\"explorer\",\"version\"]");
+                finRole.setButtonPerms("[\"edit\",\"export\"]");
+                finRole.setEntityPerms("{\"Product\":{\"access\":\"READ_ONLY\",\"maskedAttrs\":[\"StandardCost\"]},\"ChartOfAccounts\":{\"access\":\"READ_WRITE\",\"maskedAttrs\":[]}}");
+                finRole.setRowFilterRule("ALL_ROWS");
+                systemService.saveRole(finRole);
+            }
+
+            // 补齐多用户（均支持演示切换与 JWT 登录，默认密码 admin123）
+            Set<String> existingUsernames = new HashSet<>();
+            for (SysUser u : systemService.listUsers()) {
+                existingUsernames.add(u.getUsername());
+            }
+            if (!existingUsernames.contains("lisiqi")) {
+                SysUser u2 = new SysUser();
+                u2.setId("u2");
+                u2.setUsername("lisiqi");
+                u2.setDisplayName("李思琪 (主数据专员)");
+                u2.setEmail("lisiqi@huachen.cn");
+                u2.setOrgKey("org-mdm");
+                u2.setRoleIds("[\"role-steward\"]");
+                u2.setStatus("ACTIVE");
+                systemService.saveUser(u2, "admin123");
+            }
+            if (!existingUsernames.contains("wangjg")) {
+                SysUser u3 = new SysUser();
+                u3.setId("u3");
+                u3.setUsername("wangjg");
+                u3.setDisplayName("王建国 (受限审计员)");
+                u3.setEmail("wangjg@huachen.cn");
+                u3.setOrgKey("org-fin");
+                u3.setRoleIds("[\"role-fin\"]");
+                u3.setStatus("ACTIVE");
+                systemService.saveUser(u3, "admin123");
+            }
+        } catch (Exception e) {
+            log.warn("ensureSecurityDefaultsSeeded skipped: {}", e.getMessage());
+        }
+    }
+
+    private void collectOrgs(List<SysOrg> nodes, Map<String, SysOrg> out) {
+        if (nodes == null) return;
+        for (SysOrg n : nodes) {
+            out.put(n.getKey(), n);
+            collectOrgs(n.getChildren(), out);
+        }
     }
 
     private EntityDetailDto buildEntity(String key, String cnName, String table, String type, boolean softDel, List<MdmAttribute> attrs) {
@@ -473,6 +602,12 @@ public class MdmDataInitializer implements ApplicationRunner {
 
     private MdmAttribute attr(String name, String label, String kind, String dataType, String domainEntity,
                               boolean pk, boolean required, String group, String maskRule) {
+        return attr(name, label, kind, dataType, domainEntity, pk, required, group, maskRule, "PUBLIC", false);
+    }
+
+    private MdmAttribute attr(String name, String label, String kind, String dataType, String domainEntity,
+                              boolean pk, boolean required, String group, String maskRule,
+                              String securityLevel, boolean encrypted) {
         MdmAttribute a = new MdmAttribute();
         a.setName(name);
         a.setLabel(label);
@@ -484,6 +619,8 @@ public class MdmDataInitializer implements ApplicationRunner {
         a.setRequired(required);
         a.setAttrGroup(group);
         a.setMaskRule(maskRule);
+        a.setSecurityLevel(securityLevel);
+        a.setEncrypted(encrypted);
         return a;
     }
 

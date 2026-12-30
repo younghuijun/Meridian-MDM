@@ -3,6 +3,7 @@ package com.enterprise.mdm.rule.service;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.enterprise.mdm.common.constant.MdmConstants;
 import com.enterprise.mdm.common.exception.MdmException;
+import com.enterprise.mdm.common.util.CryptoService;
 import com.enterprise.mdm.common.util.IdentifierValidator;
 import com.enterprise.mdm.modeling.dto.EntityDetailDto;
 import com.enterprise.mdm.modeling.entity.MdmAttribute;
@@ -27,6 +28,8 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -45,6 +48,7 @@ public class RuleEngineService {
     private final FlowExecutor flowExecutor;
     private final ModelingService modelingService;
     private final DynamicDdlService ddlService;
+    private final CryptoService cryptoService;
     private final JdbcTemplate jdbcTemplate;
     private final ObjectMapper objectMapper;
 
@@ -204,12 +208,21 @@ public class RuleEngineService {
     public void bumpAndReload(String modelKey, String entityKey) {
         if (modelKey != null && entityKey != null) {
             ruleSetVersionMapper.bumpVersion(modelKey, entityKey);
-            ruleCacheManager.broadcastReload(modelKey, entityKey);
             jdbcTemplate.update(
                     "UPDATE mdm_model_version SET validation_status = 'Awaiting Revalidation', allow_commit = FALSE " +
                             "WHERE model_key = ? AND status <> 'Committed' AND validation_status IN ('Succeeded', 'Failed')",
                     modelKey
             );
+            if (TransactionSynchronizationManager.isActualTransactionActive()) {
+                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                    @Override
+                    public void afterCommit() {
+                        ruleCacheManager.broadcastReload(modelKey, entityKey);
+                    }
+                });
+            } else {
+                ruleCacheManager.broadcastReload(modelKey, entityKey);
+            }
         }
     }
 
@@ -476,9 +489,9 @@ public class RuleEngineService {
                 "SELECT * FROM " + table + " WHERE version_id = ? AND is_deleted = FALSE ORDER BY id ASC",
                 versionId
         );
-        Map<String, String> colToAttr = new HashMap<>();
+        Map<String, MdmAttribute> colToAttrObj = new HashMap<>();
         for (MdmAttribute a : entity.getAttributes()) {
-            colToAttr.put(ddlService.resolveColumnName(a), a.getName());
+            colToAttrObj.put(ddlService.resolveColumnName(a), a);
         }
         List<Map<String, Object>> result = new ArrayList<>(dbRows.size());
         for (Map<String, Object> r : dbRows) {
@@ -493,9 +506,13 @@ public class RuleEngineService {
             mapped.put(MdmConstants.FIELD_ACTIVE_STATUS, r.get("active_status") == null ? Boolean.TRUE : r.get("active_status"));
             mapped.put(MdmConstants.FIELD_IS_DELETED, r.get("is_deleted"));
             for (Map.Entry<String, Object> entry : r.entrySet()) {
-                String attrName = colToAttr.get(entry.getKey().toLowerCase(Locale.ROOT));
-                if (attrName != null && !mapped.containsKey(attrName)) {
-                    mapped.put(attrName, entry.getValue());
+                MdmAttribute attr = colToAttrObj.get(entry.getKey().toLowerCase(Locale.ROOT));
+                if (attr != null && !mapped.containsKey(attr.getName())) {
+                    Object val = entry.getValue();
+                    if (Boolean.TRUE.equals(attr.getEncrypted()) && val != null) {
+                        val = cryptoService.decrypt(String.valueOf(val));
+                    }
+                    mapped.put(attr.getName(), val);
                 }
             }
             result.add(mapped);

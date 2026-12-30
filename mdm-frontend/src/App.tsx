@@ -29,13 +29,17 @@ import {
   MODEL_META,
 } from './data/mdmStore';
 import type {
+  AuditLogItem,
   BusinessRule,
   MdsCollectionDef,
   MemberRecord,
   MdmVersion,
   ModelKey,
   ModelMeta,
+  OrgNode,
+  RoleItem,
   ThemeKey,
+  UserItem,
   ValidationLaunchRequest,
   ValidationRunReport,
   VersionFlag,
@@ -46,10 +50,12 @@ import { IntegrationModule } from './components/IntegrationModule';
 import { VersionModule } from './components/VersionModule';
 import { SystemModule } from './components/SystemModule';
 import { ValidationRunnerDrawer } from './components/validation/ValidationRunnerDrawer';
+import { setMdmSecurityHeaders } from './api/client';
 import { modelingApi } from './api/modelingApi';
 import { versionApi } from './api/versionApi';
 import { ruleApi } from './api/ruleApi';
 import { integrationApi } from './api/integrationApi';
+import { systemApi } from './api/systemApi';
 
 const { Header, Sider, Content } = Layout;
 
@@ -76,8 +82,16 @@ export default function App() {
   const [batches, setBatches] = useState(INITIAL_BATCHES);
   const [subscriptions, setSubscriptions] = useState(INITIAL_SUBSCRIPTIONS);
   const [pushTargets, setPushTargets] = useState(INITIAL_PUSH_TARGETS);
-  const [roles, setRoles] = useState(INITIAL_ROLES);
-  const [users, setUsers] = useState(INITIAL_USERS);
+  const [orgs, setOrgs] = useState<OrgNode[]>([]);
+  const [roles, setRoles] = useState<RoleItem[]>(INITIAL_ROLES);
+  const [users, setUsers] = useState<UserItem[]>(INITIAL_USERS);
+  const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
+  const [currentUserId, setCurrentUserId] = useState<string>(INITIAL_USERS[0]?.id || 'u-admin');
+  const [securityContextToken, setSecurityContextToken] = useState<number>(0);
+
+  const currentUser = users.find((u) => u.id === currentUserId) || users[0] || INITIAL_USERS[0];
+  const currentRole =
+    roles.find((r) => currentUser?.roleIds?.includes(r.id)) || roles[0] || INITIAL_ROLES[0];
 
   const [validationReports, setValidationReports] = useState<ValidationRunReport[]>([]);
   const [validationDrawerOpen, setValidationDrawerOpen] = useState(false);
@@ -147,6 +161,72 @@ export default function App() {
     }
   }, []);
 
+  const reloadAuditLogs = useCallback(async (params?: { action?: string; keyword?: string }) => {
+    try {
+      const logs = await systemApi.listAuditLogs(params);
+      setAuditLogs(logs || []);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const reloadSystemData = useCallback(async () => {
+    try {
+      const [orgList, roleList] = await Promise.all([
+        systemApi.listOrgs().catch(() => [] as OrgNode[]),
+        systemApi.listRoles().catch(() => [] as RoleItem[]),
+      ]);
+      const orgMap = new Map<string, string>();
+      const walkOrg = (nodes: OrgNode[]) => {
+        nodes.forEach((n) => {
+          orgMap.set(n.key, n.title);
+          if (n.children) walkOrg(n.children);
+        });
+      };
+      walkOrg(orgList);
+      const [userList, logList] = await Promise.all([
+        systemApi.listUsers(orgMap).catch(() => [] as UserItem[]),
+        systemApi.listAuditLogs().catch(() => [] as AuditLogItem[]),
+      ]);
+      if (orgList.length > 0) setOrgs(orgList);
+      if (roleList.length > 0) setRoles(roleList);
+      if (userList.length > 0) {
+        setUsers(userList);
+        setCurrentUserId((prev) => (userList.some((u) => u.id === prev) ? prev : userList[0].id));
+      }
+      setAuditLogs(logList || []);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleSwitchUser = useCallback(
+    (uid: string) => {
+      const targetUser = users.find((u) => u.id === uid);
+      if (!targetUser) return;
+      const targetRole = roles.find((r) => targetUser.roleIds?.includes(r.id));
+      setCurrentUserId(targetUser.id);
+      setMdmSecurityHeaders({
+        roleId: targetRole?.id,
+        username: targetUser.username,
+      });
+      setSecurityContextToken((n) => n + 1);
+      message.info(
+        `已切换视角：${targetUser.displayName}（${targetRole?.name?.split(' (')[0] || '访客'}），正在按该角色实时刷新数据与脱敏策略`
+      );
+    },
+    [users, roles]
+  );
+
+  useEffect(() => {
+    if (currentUser) {
+      setMdmSecurityHeaders({
+        roleId: currentRole?.id,
+        username: currentUser.username,
+      });
+    }
+  }, [currentUser?.id, currentUser?.username, currentRole?.id]);
+
   useEffect(() => {
     let mounted = true;
     const bootstrap = async () => {
@@ -185,6 +265,7 @@ export default function App() {
           integrationApi.listSubscriptionViews().then(setSubscriptions).catch(() => {}),
           integrationApi.listPushTargets().then(setPushTargets).catch(() => {}),
           ruleApi.listValidationJobs().then(setValidationReports).catch(() => {}),
+          reloadSystemData(),
         ]);
       } catch (err: any) {
         message.error(`初始化加载后端元数据失败: ${err?.message || '请确认后端服务(8080)已启动'}`);
@@ -481,10 +562,38 @@ export default function App() {
                   />
                 </Space>
               </Tooltip>
-              <Space size={6}>
-                <Avatar size="small" icon={<UserOutlined />} style={{ background: themeSpec.primary }} />
-                <span className="text-xs font-medium">张明远</span>
-              </Space>
+              <Tooltip title="切换用户/角色视角，实时查看后端 RBAC 动态脱敏与揭秘权限效果">
+                <div className="flex items-center gap-1.5">
+                  <Avatar
+                    size={22}
+                    icon={<UserOutlined />}
+                    style={{ background: themeSpec.primary }}
+                    className="shrink-0"
+                  />
+                  <Select
+                    size="small"
+                    value={currentUser?.id}
+                    style={{ width: 205 }}
+                    onChange={handleSwitchUser}
+                    options={users
+                      .filter((u) => u.status === 'ACTIVE')
+                      .map((u) => {
+                        const r = roles.find((item) => u.roleIds?.includes(item.id));
+                        return {
+                          value: u.id,
+                          label: (
+                            <Space size={4}>
+                              <span className="font-medium text-xs">{u.displayName}</span>
+                              <span className="text-[11px] text-gray-500">
+                                {r?.name?.split(' (')[0] || '访客'}
+                              </span>
+                            </Space>
+                          ),
+                        };
+                      })}
+                  />
+                </div>
+              </Tooltip>
             </Space>
           </Header>
 
@@ -516,6 +625,10 @@ export default function App() {
                     explorerFocusRequest={explorerFocusRequest}
                     onConsumeFocusRequest={() => setExplorerFocusRequest(null)}
                     validationRefreshToken={validationRefreshToken}
+                    currentUser={currentUser}
+                    currentRole={currentRole}
+                    securityContextToken={securityContextToken}
+                    onAuditLogged={() => reloadAuditLogs().catch(() => {})}
                   />
                 )}
                 {navKey === 'modeling' && (
@@ -575,7 +688,20 @@ export default function App() {
                   />
                 )}
                 {navKey === 'system' && (
-                  <SystemModule roles={roles} onUpdateRoles={setRoles} users={users} onUpdateUsers={setUsers} />
+                  <SystemModule
+                    models={models}
+                    orgs={orgs}
+                    roles={roles}
+                    onUpdateRoles={setRoles}
+                    users={users}
+                    onUpdateUsers={setUsers}
+                    auditLogs={auditLogs}
+                    currentUser={currentUser}
+                    currentRole={currentRole}
+                    onReloadSystem={reloadSystemData}
+                    onReloadAuditLogs={reloadAuditLogs}
+                    onSwitchUser={handleSwitchUser}
+                  />
                 )}
                 <ValidationRunnerDrawer
                   open={validationDrawerOpen}

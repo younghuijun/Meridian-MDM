@@ -1,5 +1,6 @@
 package com.enterprise.mdm.modeling.service;
 
+import com.enterprise.mdm.common.util.CryptoService;
 import com.enterprise.mdm.common.util.IdentifierValidator;
 import com.enterprise.mdm.modeling.entity.MdmAttribute;
 import com.enterprise.mdm.modeling.entity.MdmEntity;
@@ -18,6 +19,7 @@ import java.util.Locale;
 public class DynamicDdlService {
 
     private final JdbcTemplate jdbcTemplate;
+    private final CryptoService cryptoService;
 
     public String derivePhysicalTableName(String modelKey, String entityKey) {
         String mk = IdentifierValidator.toSnakeIdentifier(modelKey != null && !modelKey.isBlank() ? modelKey : "model");
@@ -64,7 +66,14 @@ public class DynamicDdlService {
         return IdentifierValidator.toSnakeIdentifier(attr.getName());
     }
 
+    public String resolveBlindIndexColumnName(MdmAttribute attr) {
+        return IdentifierValidator.requireSafeIdentifier(resolveColumnName(attr) + "_bidx", "盲索引列");
+    }
+
     public String mapPgType(MdmAttribute attr) {
+        if (Boolean.TRUE.equals(attr.getEncrypted())) {
+            return "TEXT";
+        }
         String dt = attr.getDataType() == null ? "String" : attr.getDataType();
         return switch (dt) {
             case "Number" -> "NUMERIC(20, 6)";
@@ -193,6 +202,49 @@ public class DynamicDdlService {
         String pgType = mapPgType(attr);
         String sql = "ALTER TABLE " + safeTable + " ADD COLUMN IF NOT EXISTS " + col + " " + pgType;
         jdbcTemplate.execute(sql);
+
+        if (Boolean.TRUE.equals(attr.getEncrypted())) {
+            // 若已有列原为非 TEXT 类型，安全转换为 TEXT 以容纳 AES-256-GCM 密文
+            jdbcTemplate.execute("ALTER TABLE " + safeTable + " ALTER COLUMN " + col + " TYPE TEXT USING CAST(" + col + " AS TEXT)");
+            String bidxCol = resolveBlindIndexColumnName(attr);
+            jdbcTemplate.execute("ALTER TABLE " + safeTable + " ADD COLUMN IF NOT EXISTS " + bidxCol + " VARCHAR(64)");
+            String idxName = "idx_" + safeTable + "_" + bidxCol;
+            if (idxName.length() > 63) {
+                idxName = idxName.substring(0, 63);
+            }
+            jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS " + idxName + " ON " + safeTable + " (" + bidxCol + ")");
+        }
+    }
+
+    /**
+     * 当属性开启落库加密时，对存量尚未加密的明文记录执行一次性原地加密与盲索引回填
+     */
+    public void backfillEncryptedColumn(String tableName, MdmAttribute attr) {
+        if (!Boolean.TRUE.equals(attr.getEncrypted())) return;
+        String safeTable = IdentifierValidator.requireSafeIdentifier(tableName, "物理表");
+        String col = resolveColumnName(attr);
+        if (isSystemReservedColumn(col)) return;
+        String bidxCol = resolveBlindIndexColumnName(attr);
+        List<java.util.Map<String, Object>> rows = jdbcTemplate.queryForList(
+                "SELECT id, " + col + " AS val, " + bidxCol + " AS bidx FROM " + safeTable + " WHERE " + col + " IS NOT NULL"
+        );
+        for (java.util.Map<String, Object> row : rows) {
+            Object id = row.get("id");
+            Object val = row.get("val");
+            Object bidx = row.get("bidx");
+            if (val == null || String.valueOf(val).isBlank()) continue;
+            boolean alreadyEnc = cryptoService.isEncrypted(val);
+            if (alreadyEnc && bidx != null && !String.valueOf(bidx).isBlank()) {
+                continue;
+            }
+            String plain = alreadyEnc ? cryptoService.decrypt(val) : String.valueOf(val);
+            String cipher = alreadyEnc ? String.valueOf(val) : cryptoService.encrypt(plain);
+            String blindIdx = cryptoService.blindIndex(plain);
+            jdbcTemplate.update(
+                    "UPDATE " + safeTable + " SET " + col + " = ?, " + bidxCol + " = ? WHERE id = ?",
+                    cipher, blindIdx, id
+            );
+        }
     }
 
     public void addStagingAttributeColumn(String stagingTableName, MdmAttribute attr) {

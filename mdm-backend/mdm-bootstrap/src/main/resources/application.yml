@@ -50,6 +50,8 @@ mdm:
   security:
     jwt-secret: ${MDM_JWT_SECRET:EnterpriseMdmSecretKeyForJwtSigning2026MustBeLongEnough}
     jwt-expiration-seconds: 86400
+    master-key: ${MDM_CRYPTO_MASTER_KEY:MeridianMdmAes256MasterKey2026!!}
+    blind-index-pepper: ${MDM_BLIND_INDEX_PEPPER:MeridianMdmHmacSha256BlindIndexPepper2026!!}
   seed:
     enabled: true
     product-json-path: ${MDM_SEED_PRODUCT:../mdm-prototype/src/data/productData.json}

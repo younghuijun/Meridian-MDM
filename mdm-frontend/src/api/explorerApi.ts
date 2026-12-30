@@ -247,6 +247,26 @@ export const explorerApi = {
       { method: 'POST' }
     );
   },
+  revealField(
+    modelKey: string,
+    entityKey: string,
+    code: string,
+    req: { versionId?: string; fieldName: string; reason?: string }
+  ): Promise<{
+    code: string;
+    fieldName: string;
+    plainValue: any;
+    audited: boolean;
+    operator: string;
+  }> {
+    return apiRequest(
+      `/api/v1/explorer/models/${encodeURIComponent(modelKey)}/entities/${encodeURIComponent(entityKey)}/members/${encodeURIComponent(code)}/reveal`,
+      {
+        method: 'POST',
+        body: JSON.stringify(req),
+      }
+    );
+  },
   getDerivedTree(
     modelKey: string,
     hierarchyId: string,

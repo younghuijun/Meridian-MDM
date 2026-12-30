@@ -1,6 +1,8 @@
 package com.enterprise.mdm.system.controller;
 
 import com.enterprise.mdm.common.api.ApiResponse;
+import com.enterprise.mdm.common.security.MdmSecurityContext;
+import com.enterprise.mdm.common.security.MdmSecurityContextHolder;
 import com.enterprise.mdm.system.entity.SysAuditLog;
 import com.enterprise.mdm.system.entity.SysOrg;
 import com.enterprise.mdm.system.entity.SysRole;
@@ -65,10 +67,18 @@ public class SystemController {
         return ApiResponse.ok(systemService.saveUser(user, password));
     }
 
-    @Operation(summary = "查询系统操作审计日志")
+    @Operation(summary = "获取当前请求的安全上下文与角色权限")
+    @GetMapping("/system/me")
+    public ApiResponse<MdmSecurityContext> getCurrentContext() {
+        return ApiResponse.ok(MdmSecurityContextHolder.get());
+    }
+
+    @Operation(summary = "查询系统操作审计日志（支持按 action 与 keyword 筛选）")
     @GetMapping("/system/audit-logs")
-    public ApiResponse<List<SysAuditLog>> getAuditLogs() {
-        return ApiResponse.ok(systemService.listAuditLogs());
+    public ApiResponse<List<SysAuditLog>> getAuditLogs(
+            @RequestParam(required = false) String action,
+            @RequestParam(required = false) String keyword) {
+        return ApiResponse.ok(systemService.listAuditLogs(action, keyword));
     }
 
     @Data

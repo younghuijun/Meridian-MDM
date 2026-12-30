@@ -20,6 +20,7 @@ public final class MdmConstants {
     public static final String FIELD_MEMBER_TYPE = "memberType";
     public static final String FIELD_IS_DELETED = "isDeleted";
     public static final String FIELD_ACTIVE_STATUS = "active_status";
+    public static final String FIELD_MASKED_FIELDS = "$MaskedFields$";
 
     // 校验状态
     public static final String VAL_SUCCEEDED = "验证成功";

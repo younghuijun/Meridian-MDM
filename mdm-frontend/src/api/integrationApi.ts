@@ -1,4 +1,12 @@
-import type { ImportBatch, ImportMethod, ImportType, PushTarget, StagingRow, SubscriptionView } from '../types';
+import type {
+  ImportBatch,
+  ImportMethod,
+  ImportType,
+  PushTarget,
+  StagingRow,
+  SubscriptionApiKey,
+  SubscriptionView,
+} from '../types';
 import { apiRequest, buildQueryString } from './client';
 
 export interface BatchQueryParams {
@@ -125,7 +133,10 @@ export const integrationApi = {
       body: JSON.stringify(view),
     });
   },
-  consumeView(viewCode: string): Promise<{
+  consumeView(
+    viewCode: string,
+    apiKey?: string
+  ): Promise<{
     viewCode: string;
     viewName: string;
     versionFlag: string;
@@ -133,14 +144,53 @@ export const integrationApi = {
     total: number;
     records: Record<string, any>[];
   }> {
-    return apiRequest(`/api/v1/integration/open/views/${encodeURIComponent(viewCode)}`);
+    const headers: Record<string, string> = {};
+    if (apiKey) headers['X-Mdm-Api-Key'] = apiKey;
+    return apiRequest(`/api/v1/integration/open/views/${encodeURIComponent(viewCode)}`, { headers });
   },
   listPushTargets(): Promise<PushTarget[]> {
     return apiRequest('/api/v1/integration/push-targets');
   },
+  savePushTarget(target: Partial<PushTarget>): Promise<PushTarget> {
+    return apiRequest('/api/v1/integration/push-targets', {
+      method: 'POST',
+      body: JSON.stringify(target),
+    });
+  },
   triggerPush(targetId: string): Promise<PushTarget> {
     return apiRequest(`/api/v1/integration/push-targets/${encodeURIComponent(targetId)}/trigger`, {
       method: 'POST',
+    });
+  },
+  listApiKeys(): Promise<SubscriptionApiKey[]> {
+    return apiRequest<any[]>('/api/v1/integration/api-keys').then((list) =>
+      (list || []).map((k) => ({
+        ...k,
+        allowedViews:
+          typeof k.allowedViews === 'string'
+            ? (() => {
+                try {
+                  return JSON.parse(k.allowedViews);
+                } catch {
+                  return [];
+                }
+              })()
+            : k.allowedViews || [],
+      }))
+    );
+  },
+  createApiKey(req: {
+    consumerName: string;
+    allowedViews: string[];
+  }): Promise<SubscriptionApiKey & { plainKey: string }> {
+    return apiRequest('/api/v1/integration/api-keys', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    });
+  },
+  revokeApiKey(id: string): Promise<void> {
+    return apiRequest(`/api/v1/integration/api-keys/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
     });
   },
 };

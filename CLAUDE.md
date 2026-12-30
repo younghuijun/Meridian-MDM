@@ -81,6 +81,5 @@ REST 控制器挂载在 `/api/v1/{modeling,versions,rules,explorer,integration}`
   - 触发 `BLOCK` 规则时，成员保存仍返回 HTTP 200，并在响应体中返回 `saved: false`（同时携带 `issues` 与 `autoFillChanges`）。
 
 ### 前端对接状态（`mdm-frontend/`）
-- **已对接后端 API**（`src/api/{modelingApi,ruleApi,explorerApi,versionApi,integrationApi}.ts`）：`App.tsx` 启动加载、`ExplorerModule.tsx`（网格、启停状态、派生层级树、集合、抽屉 CRUD/重验/批注/历史回滚）、`ModelingModule.tsx`、`components/rules/{RuleStudioPanel,RuleDesignerDrawer}.tsx`、`components/validation/ValidationRunnerDrawer.tsx`、`VersionModule.tsx`（含封版门禁与旗标切换），以及 `IntegrationModule.tsx`（双通道导入向导、暂存明细修正合并、订阅视图与下游推送）。
-- **尚未对接**（仍由 `src/data/mdmStore.ts` 本地状态驱动）：`SystemModule.tsx`。
-- **原型先行验证完成、待同步至后端与生产前端的能力**（已落地于 `mdm-prototype/`）：元数据驱动的数据安全分级（`securityLevel` 四级分类）、`encrypted`（AES-256-GCM 密文 + `<col>_bidx` 盲索引）、8 类 `maskRule` 动态脱敏、浏览器全链路 RBAC 脱敏/防回写保护/`unmask_view` 单次揭秘审计，以及数据订阅的 MQ 连接器与投递日志管理。
+- **已全量对接后端 API**（`src/api/{modelingApi,ruleApi,explorerApi,versionApi,integrationApi,systemApi}.ts`）：`App.tsx` 启动加载与右上角用户/角色切换器（通过 `X-Mdm-Role-Id` / `X-Mdm-Username` / `Authorization` 驱动后端 RBAC 动态脱敏）、`ExplorerModule.tsx`（网格、启停状态、派生层级树、集合、抽屉 CRUD/重验/批注/历史回滚、基于 `$MaskedFields$` 的脱敏徽标与小眼睛单次揭秘审计、抽屉防回写保护）、`ModelingModule.tsx`（含 S1 数据安全分级、AES-256-GCM 密文落库 + 盲索引开关与 8 类 `maskRule` 配置）、`components/rules/{RuleStudioPanel,RuleDesignerDrawer}.tsx`、`components/validation/ValidationRunnerDrawer.tsx`、`VersionModule.tsx`（含封版门禁与旗标切换）、`IntegrationModule.tsx`（双通道导入向导、暂存明细修正合并、订阅视图与下游推送），以及 `SystemModule.tsx`（组织树、RBAC 角色权限矩阵与 `unmask_view`/`unmask_all`、用户管理与视角切换、安全与脱敏审计日志实时检索）。
+- **原型先行验证完成、待继续同步的能力**（已落地于 `mdm-prototype/`）：数据订阅的 MQ 连接器与投递日志管理。

@@ -6,16 +6,22 @@ import com.alibaba.excel.event.AnalysisEventListener;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.enterprise.mdm.common.constant.MdmConstants;
 import com.enterprise.mdm.common.exception.MdmException;
+import com.enterprise.mdm.common.security.MdmSecurityContext;
+import com.enterprise.mdm.common.security.MdmSecurityContextHolder;
+import com.enterprise.mdm.common.security.SecurityAuditRecorder;
+import com.enterprise.mdm.common.util.CryptoService;
 import com.enterprise.mdm.common.util.MaskingUtil;
 import com.enterprise.mdm.explorer.dto.MemberSaveRequest;
 import com.enterprise.mdm.explorer.service.ExplorerService;
 import com.enterprise.mdm.integration.entity.MdmImportBatch;
 import com.enterprise.mdm.integration.entity.MdmPushTarget;
 import com.enterprise.mdm.integration.entity.MdmStagingRow;
+import com.enterprise.mdm.integration.entity.MdmSubscriptionApiKey;
 import com.enterprise.mdm.integration.entity.MdmSubscriptionView;
 import com.enterprise.mdm.integration.mapper.MdmImportBatchMapper;
 import com.enterprise.mdm.integration.mapper.MdmPushTargetMapper;
 import com.enterprise.mdm.integration.mapper.MdmStagingRowMapper;
+import com.enterprise.mdm.integration.mapper.MdmSubscriptionApiKeyMapper;
 import com.enterprise.mdm.integration.mapper.MdmSubscriptionViewMapper;
 import com.enterprise.mdm.modeling.dto.EntityDetailDto;
 import com.enterprise.mdm.modeling.dto.ModelDetailDto;
@@ -32,6 +38,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -54,6 +61,7 @@ public class IntegrationService {
     private final MdmImportBatchMapper batchMapper;
     private final MdmStagingRowMapper stagingRowMapper;
     private final MdmSubscriptionViewMapper subViewMapper;
+    private final MdmSubscriptionApiKeyMapper apiKeyMapper;
     private final MdmPushTargetMapper pushTargetMapper;
     private final ModelingService modelingService;
     private final DynamicDdlService ddlService;
@@ -61,6 +69,8 @@ public class IntegrationService {
     private final RuleEngineService ruleEngineService;
     private final ValidationL1Checker l1Checker;
     private final ExplorerService explorerService;
+    private final CryptoService cryptoService;
+    private final ObjectProvider<SecurityAuditRecorder> auditRecorderProvider;
     private final JdbcTemplate jdbcTemplate;
     private final ObjectMapper objectMapper;
 
@@ -728,6 +738,13 @@ public class IntegrationService {
     }
 
     public Map<String, Object> querySubscriptionViewData(String viewCode) {
+        return querySubscriptionViewData(viewCode, null);
+    }
+
+    public Map<String, Object> querySubscriptionViewData(String viewCode, String apiKey) {
+        if (apiKey != null && !apiKey.isBlank()) {
+            validateApiKey(apiKey, viewCode);
+        }
         MdmSubscriptionView view = subViewMapper.selectOne(new LambdaQueryWrapper<MdmSubscriptionView>()
                 .eq(MdmSubscriptionView::getViewCode, viewCode));
         if (view == null) {
@@ -735,14 +752,14 @@ public class IntegrationService {
         }
         String resolvedVersionId = versionService.resolveVersionIdByFlag(view.getModelKey(), view.getVersionFlag());
         EntityDetailDto entity = modelingService.getEntityDetail(view.getModelKey(), view.getEntityKey());
-        List<Map<String, Object>> allRows = ruleEngineService.loadActiveMembers(entity, resolvedVersionId);
+        var allRows = ruleEngineService.loadActiveMembers(entity, resolvedVersionId);
 
         List<String> selectedFields = readJsonList(view.getFields());
         Set<String> maskedSet = new HashSet<>(readJsonList(view.getMaskedFields()));
-        Map<String, String> attrMaskRules = entity.getAttributes().stream()
-                .collect(Collectors.toMap(MdmAttribute::getName, a -> a.getMaskRule() != null ? a.getMaskRule() : "amount", (a, b) -> a));
+        Map<String, MdmAttribute> attrByName = entity.getAttributes().stream()
+                .collect(Collectors.toMap(MdmAttribute::getName, a -> a, (a, b) -> a));
 
-        List<Map<String, Object>> projected = new ArrayList<>();
+        List<Object> projected = new ArrayList<>();
         for (Map<String, Object> row : allRows) {
             if (view.getRowFilter() != null && view.getRowFilter().contains("验证成功")) {
                 if (!MdmConstants.VAL_SUCCEEDED.equals(row.get(MdmConstants.FIELD_VALIDATION_STATUS))) {
@@ -754,9 +771,13 @@ public class IntegrationService {
             List<String> cols = selectedFields.isEmpty() ? new ArrayList<>(row.keySet()) : selectedFields;
             for (String f : cols) {
                 Object val = row.get(f);
-                if (maskedSet.contains(f)) {
-                    String rule = attrMaskRules.getOrDefault(f, "amount");
-                    val = MaskingUtil.maskValue(val, "none".equals(rule) ? "amount" : rule);
+                MdmAttribute attr = attrByName.get(f);
+                boolean confidentialDefaultMask = attr != null && "CONFIDENTIAL".equalsIgnoreCase(attr.getSecurityLevel());
+                if (maskedSet.contains(f) || confidentialDefaultMask) {
+                    String rule = attr != null
+                            ? MaskingUtil.resolveEffectiveMaskRule(attr.getMaskRule(), attr.getDataType(), attr.getName())
+                            : "amount";
+                    val = MaskingUtil.maskValue(val, rule);
                 }
                 item.put(f, val);
             }
@@ -774,7 +795,35 @@ public class IntegrationService {
     }
 
     public List<MdmPushTarget> listPushTargets() {
-        return pushTargetMapper.selectList(null);
+        List<MdmPushTarget> list = pushTargetMapper.selectList(null);
+        for (MdmPushTarget t : list) {
+            populateMaskedSecret(t);
+        }
+        return list;
+    }
+
+    @Transactional
+    public MdmPushTarget savePushTarget(MdmPushTarget target) {
+        if (target.getId() == null || target.getId().isBlank()) {
+            target.setId("push-" + UUID.randomUUID().toString().substring(0, 8));
+        }
+        if (target.getAuthType() == null || target.getAuthType().isBlank()) {
+            target.setAuthType("NONE");
+        }
+        MdmPushTarget existing = pushTargetMapper.selectById(target.getId());
+        if (target.getAuthSecret() != null && !target.getAuthSecret().isBlank()) {
+            target.setAuthSecretCipher(cryptoService.encrypt(target.getAuthSecret().trim()));
+        } else if (existing != null) {
+            target.setAuthSecretCipher(existing.getAuthSecretCipher());
+        }
+        if (existing == null) {
+            pushTargetMapper.insert(target);
+        } else {
+            pushTargetMapper.updateById(target);
+        }
+        populateMaskedSecret(target);
+        target.setAuthSecret(null);
+        return target;
     }
 
     @Transactional
@@ -783,13 +832,106 @@ public class IntegrationService {
         if (target == null) {
             throw new MdmException(404, "下游推送目标不存在: " + targetId);
         }
+        if (target.getAuthSecretCipher() != null && !target.getAuthSecretCipher().isBlank()) {
+            String decryptedSecret = cryptoService.decrypt(target.getAuthSecretCipher());
+            log.debug("Push target [{}] decrypted auth secret (len={}) for protocol {}",
+                    target.getName(), decryptedSecret != null ? decryptedSecret.length() : 0, target.getProtocol());
+        }
         Map<String, Object> data = querySubscriptionViewData(target.getViewCode());
         int count = ((Number) data.getOrDefault("total", 0)).intValue();
         target.setLastStatus("SUCCESS");
         target.setLastPushTime(LocalDateTime.now().format(TS_FMT));
         target.setLastCount(count);
         pushTargetMapper.updateById(target);
+        populateMaskedSecret(target);
         return target;
+    }
+
+    private void populateMaskedSecret(MdmPushTarget target) {
+        if (target == null) return;
+        if (target.getAuthSecretCipher() != null && !target.getAuthSecretCipher().isBlank()) {
+            String plain = cryptoService.decrypt(target.getAuthSecretCipher());
+            target.setAuthSecretMasked(MaskingUtil.maskSecret(plain));
+        } else {
+            target.setAuthSecretMasked(null);
+        }
+    }
+
+    public List<MdmSubscriptionApiKey> listApiKeys() {
+        return apiKeyMapper.selectList(new LambdaQueryWrapper<MdmSubscriptionApiKey>()
+                .orderByDesc(MdmSubscriptionApiKey::getCreatedAt));
+    }
+
+    @Transactional
+    public Map<String, Object> createApiKey(String consumerName, List<String> allowedViews) {
+        if (consumerName == null || consumerName.isBlank()) {
+            throw new MdmException(400, "消费方名称不能为空");
+        }
+        String randomPart = UUID.randomUUID().toString().replace("-", "") + UUID.randomUUID().toString().replace("-", "").substring(0, 8);
+        String rawKey = "mdm_ak_live_" + randomPart;
+        String prefix = rawKey.substring(0, 18) + "...";
+        String hash = cryptoService.sha256Hex(rawKey);
+
+        MdmSecurityContext ctx = MdmSecurityContextHolder.get();
+        MdmSubscriptionApiKey entity = new MdmSubscriptionApiKey();
+        entity.setId("ak-" + UUID.randomUUID().toString().substring(0, 8));
+        entity.setConsumerName(consumerName.trim());
+        entity.setKeyPrefix(prefix);
+        entity.setKeyHash(hash);
+        try {
+            entity.setAllowedViews(objectMapper.writeValueAsString(allowedViews != null ? allowedViews : List.of()));
+        } catch (Exception e) {
+            entity.setAllowedViews("[]");
+        }
+        entity.setStatus("ACTIVE");
+        entity.setCreatedBy(ctx.getUsername());
+        entity.setCreatedAt(LocalDateTime.now());
+        apiKeyMapper.insert(entity);
+
+        SecurityAuditRecorder recorder = auditRecorderProvider.getIfAvailable();
+        if (recorder != null) {
+            recorder.recordAudit(ctx.getUsername(), "API_KEY_CREATE", entity.getId(),
+                    "为消费方 [" + consumerName.trim() + "] 生成订阅 API Key (" + prefix + ")");
+        }
+
+        Map<String, Object> res = new LinkedHashMap<>();
+        res.put("apiKey", entity);
+        res.put("plainKey", rawKey);
+        return res;
+    }
+
+    @Transactional
+    public void revokeApiKey(String id) {
+        MdmSubscriptionApiKey key = apiKeyMapper.selectById(id);
+        if (key == null) {
+            throw new MdmException(404, "API Key 不存在: " + id);
+        }
+        key.setStatus("REVOKED");
+        apiKeyMapper.updateById(key);
+        SecurityAuditRecorder recorder = auditRecorderProvider.getIfAvailable();
+        if (recorder != null) {
+            recorder.recordAudit(MdmSecurityContextHolder.get().getUsername(), "API_KEY_REVOKE", id,
+                    "吊销消费方 [" + key.getConsumerName() + "] 的订阅 API Key");
+        }
+    }
+
+    public MdmSubscriptionApiKey validateApiKey(String rawKey, String viewCode) {
+        if (rawKey == null || rawKey.isBlank()) {
+            throw new MdmException(401, "缺少有效的订阅 API Key");
+        }
+        String hash = cryptoService.sha256Hex(rawKey.trim());
+        MdmSubscriptionApiKey key = apiKeyMapper.selectOne(new LambdaQueryWrapper<MdmSubscriptionApiKey>()
+                .eq(MdmSubscriptionApiKey::getKeyHash, hash));
+        if (key == null || !"ACTIVE".equalsIgnoreCase(key.getStatus())) {
+            throw new MdmException(401, "无效或已吊销的订阅 API Key");
+        }
+        List<String> allowed = readJsonList(key.getAllowedViews());
+        if (!allowed.isEmpty() && viewCode != null && !allowed.contains(viewCode)) {
+            throw new MdmException(403, "该 API Key 无权访问订阅视图: " + viewCode);
+        }
+        key.setLastUsedAt(LocalDateTime.now());
+        apiKeyMapper.updateById(key);
+        return key;
     }
 
     private List<Map<String, Object>> parseExcelRows(MultipartFile file) {

@@ -2,13 +2,17 @@ package com.enterprise.mdm;
 
 import com.enterprise.mdm.bootstrap.MdmApplication;
 import com.enterprise.mdm.common.api.PageResult;
+import com.enterprise.mdm.common.constant.MdmConstants;
 import com.enterprise.mdm.common.exception.MdmException;
 import com.enterprise.mdm.explorer.dto.MemberQueryRequest;
 import com.enterprise.mdm.explorer.dto.MemberSaveRequest;
 import com.enterprise.mdm.explorer.service.ExplorerService;
 import com.enterprise.mdm.integration.entity.MdmImportBatch;
+import com.enterprise.mdm.integration.entity.MdmPushTarget;
 import com.enterprise.mdm.integration.entity.MdmStagingRow;
+import com.enterprise.mdm.integration.entity.MdmSubscriptionView;
 import com.enterprise.mdm.integration.service.IntegrationService;
+import com.enterprise.mdm.system.entity.SysAuditLog;
 import com.enterprise.mdm.modeling.dto.EntityDetailDto;
 import com.enterprise.mdm.modeling.dto.ModelDetailDto;
 import com.enterprise.mdm.modeling.entity.MdmAttribute;
@@ -720,6 +724,217 @@ class MdmEndToEndIntegrationTest {
             assertEquals("stg_tblrulemodel_suppliercontact", afterUpdate.getStagingTableName());
         } finally {
             safeDeleteModel("TblRuleModel");
+        }
+    }
+
+    @Test
+    void testSecurityEncryptionAndMasking() throws Exception {
+        safeDeleteModel("SecurityTestModel");
+        String createdApiKeyId = null;
+        String createdTargetId = null;
+        String createdViewId = null;
+        try {
+            // 1. 创建模型，设置 CONFIDENTIAL + encrypted + idcard 属性
+            MdmModel mReq = new MdmModel();
+            mReq.setModelKey("SecurityTestModel");
+            mReq.setName("SecurityTestModel");
+            mReq.setCnName("加密脱敏测试模型");
+            modelingService.createModelWithDefaults(mReq, "admin");
+
+            MdmAttribute idCardAttr = new MdmAttribute();
+            idCardAttr.setName("IdCard");
+            idCardAttr.setLabel("证件号");
+            idCardAttr.setKind("free");
+            idCardAttr.setDataType("Text");
+            idCardAttr.setSecurityLevel("CONFIDENTIAL");
+            idCardAttr.setEncrypted(true);
+            idCardAttr.setMaskRule("idcard");
+            modelingService.addOrUpdateAttribute("SecurityTestModel", "SecurityTestModel", idCardAttr);
+
+            // 添加 IdCard 唯一性规则，验证加密列依然支持 UNIQUENESS_CHECK 查重
+            MdmBusinessRule uniqRule = new MdmBusinessRule();
+            uniqRule.setId("BR-SEC-IDCARD-UNIQ");
+            uniqRule.setModelKey("SecurityTestModel");
+            uniqRule.setEntityKey("SecurityTestModel");
+            uniqRule.setName("证件号唯一性校验");
+            uniqRule.setPriority(10);
+            uniqRule.setPattern("UNIQUENESS_CHECK");
+            uniqRule.setDimension("uniqueness");
+            uniqRule.setActionType("BLOCK");
+            uniqRule.setActionField("IdCard");
+            uniqRule.setActionMessage("证件号在当前版本内不可重复");
+            uniqRule.setUniquenessConfig("{\"fields\":[\"IdCard\"],\"normalization\":\"case_trim\"}");
+            ruleEngineService.saveRule(uniqRule);
+
+            MdmModelVersion ver = versionService.listVersions("SecurityTestModel").get(0);
+
+            // 2. 插入成员，验证物理表密文与盲索引列
+            MemberSaveRequest req = new MemberSaveRequest();
+            req.setMode("CREATE");
+            req.setCode("SEC-001");
+            req.setName("安全测试成员");
+            req.setAttributes(Map.of("IdCard", "110105199003071234"));
+            Map<String, Object> saveRes = explorerService.saveMember("SecurityTestModel", "SecurityTestModel", ver.getId(), req);
+            assertEquals(true, saveRes.get("saved"));
+            @SuppressWarnings("unchecked")
+            String secMuid = String.valueOf(((Map<String, Object>) saveRes.get("record")).get("$MemberMuid$"));
+
+            Map<String, Object> dbRec = jdbcTemplate.queryForMap(
+                    "SELECT idcard, idcard_bidx FROM mdm_securitytestmodel_securitytestmodel WHERE code = 'SEC-001'"
+            );
+            String cipher = (String) dbRec.get("idcard");
+            String bidx = (String) dbRec.get("idcard_bidx");
+            assertNotNull(cipher);
+            assertTrue(cipher.startsWith("ENC:v1:"), "Should be encrypted with AES-256-GCM envelope");
+            assertFalse(cipher.contains("110105199003071234"), "Plaintext must never appear in storage column");
+            assertNotNull(bidx, "Blind index should be generated");
+            assertEquals(64, bidx.length(), "HMAC-SHA256 blind index should be 64 hex chars");
+
+            // 3. 验证唯一性查重拦截重复证件号
+            MemberSaveRequest dupReq = new MemberSaveRequest();
+            dupReq.setMode("CREATE");
+            dupReq.setCode("SEC-002");
+            dupReq.setName("重复证件号成员");
+            dupReq.setAttributes(Map.of("IdCard", "110105199003071234"));
+            Map<String, Object> dupRes = explorerService.saveMember("SecurityTestModel", "SecurityTestModel", ver.getId(), dupReq);
+            assertEquals(false, dupRes.get("saved"), "Duplicate encrypted IdCard should be blocked by UNIQUENESS_CHECK");
+
+            // 4. 验证盲索引 eq 精确检索命中
+            MemberQueryRequest eqReq = new MemberQueryRequest();
+            eqReq.setVersionId(ver.getId());
+            MemberQueryRequest.AdvCondition cond = new MemberQueryRequest.AdvCondition();
+            cond.setField("IdCard");
+            cond.setOp("eq");
+            cond.setValue("110105199003071234");
+            eqReq.setAdvConditions(List.of(cond));
+            PageResult<java.util.Map<String, Object>> eqRes = explorerService.queryMembers("SecurityTestModel", "SecurityTestModel", eqReq);
+            assertEquals(1, eqRes.getTotal(), "Blind index eq query should find exact encrypted member");
+
+            // 5. MockMvc 模拟受限角色 (role-steward) 查询、导出 CSV、Diff 与防回写保护
+            mockMvc.perform(post("/api/v1/explorer/models/SecurityTestModel/entities/SecurityTestModel/members/query")
+                            .header("X-Mdm-Role-Id", "role-steward")
+                            .header("X-Mdm-Username", "lisiqi")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"versionId\":\"" + ver.getId() + "\",\"page\":1,\"size\":10}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.records[0].IdCard").value("1101**********1234"))
+                    .andExpect(jsonPath("$.data.records[0]['$MaskedFields$'][0]").value("IdCard"));
+
+            String csvResp = mockMvc.perform(post("/api/v1/explorer/models/SecurityTestModel/entities/SecurityTestModel/members/export")
+                            .header("X-Mdm-Role-Id", "role-steward")
+                            .header("X-Mdm-Username", "lisiqi")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"versionId\":\"" + ver.getId() + "\"}"))
+                    .andExpect(status().isOk())
+                    .andReturn().getResponse().getContentAsString();
+            assertTrue(csvResp.contains("1101**********1234"), "CSV export should mask confidential field");
+            assertFalse(csvResp.contains("110105199003071234"), "CSV export must not leak plaintext");
+
+            // 防回写覆盖保护：受限角色提交掩码值 + 修改名称，不得覆盖真实证件号
+            String writeBackBody = "{\"mode\":\"UPDATE\",\"muid\":\"" + secMuid + "\",\"code\":\"SEC-001\",\"name\":\"安全测试成员-已改名\",\"attributes\":{\"IdCard\":\"1101**********1234\"}}";
+            mockMvc.perform(post("/api/v1/explorer/models/SecurityTestModel/entities/SecurityTestModel/members")
+                            .param("versionId", ver.getId())
+                            .header("X-Mdm-Role-Id", "role-steward")
+                            .header("X-Mdm-Username", "lisiqi")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(writeBackBody))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.saved").value(true));
+
+            // 6. 单次揭秘 /reveal：无 unmask_view 权限 (role-fin) 返回 403；有权限 (role-steward) 返回原明文且写审计日志
+            mockMvc.perform(post("/api/v1/explorer/models/SecurityTestModel/entities/SecurityTestModel/members/SEC-001/reveal")
+                            .header("X-Mdm-Role-Id", "role-fin")
+                            .header("X-Mdm-Username", "wangjg")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"versionId\":\"" + ver.getId() + "\",\"fieldName\":\"IdCard\",\"reason\":\"越权测试\"}"))
+                    .andExpect(status().isForbidden())
+                    .andExpect(jsonPath("$.code").value(403));
+
+            mockMvc.perform(post("/api/v1/explorer/models/SecurityTestModel/entities/SecurityTestModel/members/SEC-001/reveal")
+                            .header("X-Mdm-Role-Id", "role-steward")
+                            .header("X-Mdm-Username", "lisiqi")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"versionId\":\"" + ver.getId() + "\",\"fieldName\":\"IdCard\",\"reason\":\"合规核验\"}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(200))
+                    .andExpect(jsonPath("$.data.plainValue").value("110105199003071234"))
+                    .andExpect(jsonPath("$.data.audited").value(true));
+
+            List<SysAuditLog> unmaskLogs = systemService.listAuditLogs("UNMASK_VIEW", "SEC-001");
+            assertFalse(unmaskLogs.isEmpty(), "UNMASK_VIEW audit log should be recorded");
+
+            // 7. 订阅视图 + 消费端 API Key 哈希校验 + 推送凭证 AES 加密存储与掩码回显
+            MdmSubscriptionView view = new MdmSubscriptionView();
+            view.setId("vw-sec-test");
+            view.setName("安全测试订阅视图");
+            view.setViewCode("vw_mdm_sec_test");
+            view.setModelKey("SecurityTestModel");
+            view.setEntityKey("SecurityTestModel");
+            view.setVersionFlag("Current");
+            view.setFields("[\"Code\",\"Name\",\"IdCard\"]");
+            view.setMaskedFields("[]");
+            view.setSubscribers("[\"AuditSys\"]");
+            view.setStatus("Active");
+            integrationService.saveSubscriptionView(view);
+            createdViewId = view.getId();
+
+            java.util.Map<String, Object> keyRes = integrationService.createApiKey("AuditConsumer", List.of("vw_mdm_sec_test"));
+            com.enterprise.mdm.integration.entity.MdmSubscriptionApiKey createdKeyObj =
+                    (com.enterprise.mdm.integration.entity.MdmSubscriptionApiKey) keyRes.get("apiKey");
+            createdApiKeyId = createdKeyObj.getId();
+            String plainKey = String.valueOf(keyRes.get("plainKey"));
+            assertTrue(plainKey.startsWith("mdm_ak_live_"));
+
+            String storedHash = jdbcTemplate.queryForObject(
+                    "SELECT key_hash FROM mdm_subscription_api_key WHERE id = ?",
+                    String.class, createdApiKeyId
+            );
+            assertNotEquals(plainKey, storedHash, "API key must be stored as SHA-256 hash");
+            assertEquals(64, storedHash.length());
+
+            mockMvc.perform(get("/api/v1/integration/open/views/vw_mdm_sec_test")
+                            .header("X-Mdm-Api-Key", plainKey))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(200))
+                    .andExpect(jsonPath("$.data.records[0].IdCard").value("1101**********1234"));
+
+            mockMvc.perform(get("/api/v1/integration/open/views/vw_mdm_sec_test")
+                            .header("X-Mdm-Api-Key", "mdm_ak_live_invalid_key"))
+                    .andExpect(status().isUnauthorized())
+                    .andExpect(jsonPath("$.code").value(401));
+
+            MdmPushTarget target = new MdmPushTarget();
+            target.setId("pt-sec-test");
+            target.setName("安全测试推送");
+            target.setSystemType("BI");
+            target.setProtocol("Webhook API");
+            target.setEndpoint("https://example.internal/webhook");
+            target.setViewCode("vw_mdm_sec_test");
+            target.setFrequency("实时推送");
+            target.setAuthType("BEARER");
+            target.setAuthSecret("sk-live-secret-token-9876");
+            MdmPushTarget savedTarget = integrationService.savePushTarget(target);
+            createdTargetId = savedTarget.getId();
+            assertNotNull(savedTarget.getAuthSecretMasked());
+            assertFalse(savedTarget.getAuthSecretMasked().contains("sk-live-secret-token-9876"));
+
+            String storedSecretCipher = jdbcTemplate.queryForObject(
+                    "SELECT auth_secret_cipher FROM mdm_push_target WHERE id = ?",
+                    String.class, createdTargetId
+            );
+            assertTrue(storedSecretCipher.startsWith("ENC:v1:"), "Push target secret must be AES-GCM encrypted");
+        } finally {
+            if (createdApiKeyId != null) {
+                jdbcTemplate.update("DELETE FROM mdm_subscription_api_key WHERE id = ?", createdApiKeyId);
+            }
+            if (createdTargetId != null) {
+                jdbcTemplate.update("DELETE FROM mdm_push_target WHERE id = ?", createdTargetId);
+            }
+            if (createdViewId != null) {
+                jdbcTemplate.update("DELETE FROM mdm_subscription_view WHERE id = ?", createdViewId);
+            }
+            jdbcTemplate.update("DELETE FROM mdm_business_rule WHERE id = 'BR-SEC-IDCARD-UNIQ'");
+            safeDeleteModel("SecurityTestModel");
         }
     }
 

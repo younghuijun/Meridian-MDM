@@ -58,6 +58,7 @@ import type {
 import { RuleStudioPanel } from './rules/RuleStudioPanel';
 import { modelingApi, type CodegenArtifacts } from '../api/modelingApi';
 import { explorerApi, type DerivedTreeNode } from '../api/explorerApi';
+import { MASK_RULE_OPTIONS, SECURITY_LEVEL_META, maskValueByRule } from '../utils/securityMask';
 
 const { Paragraph } = Typography;
 
@@ -857,6 +858,9 @@ export const ModelingModule: React.FC<ModelingModuleProps> = ({
       attrGroup: '业务属性',
       required: false,
       isUnique: false,
+      securityLevel: 'PUBLIC',
+      encrypted: false,
+      maskRule: 'none',
     });
     setAttrModalOpen(true);
   };
@@ -887,6 +891,11 @@ export const ModelingModule: React.FC<ModelingModuleProps> = ({
       attrGroup: attr.attrGroup || '业务属性',
       required: !!attr.required,
       isUnique: !!attr.isUnique,
+      securityLevel:
+        attr.securityLevel ||
+        (attr.encrypted ? 'CONFIDENTIAL' : attr.maskRule && attr.maskRule !== 'none' ? 'SENSITIVE' : 'PUBLIC'),
+      encrypted: !!attr.encrypted,
+      maskRule: attr.maskRule || 'none',
     });
     setAttrModalOpen(true);
   };
@@ -896,6 +905,7 @@ export const ModelingModule: React.FC<ModelingModuleProps> = ({
       const vals = await attrForm.validateFields();
       const name = vals.name.trim();
       const currentAttrs = activeEntity.attributes || [];
+      const isCoreKey = name === 'Code' || name === 'Name';
 
       const attrPayload: Partial<AttributeDef> = {
         name,
@@ -924,6 +934,9 @@ export const ModelingModule: React.FC<ModelingModuleProps> = ({
         attrGroup: vals.attrGroup || '业务属性',
         required: !!vals.required,
         isUnique: !!vals.isUnique,
+        securityLevel: isCoreKey ? 'PUBLIC' : vals.securityLevel || 'PUBLIC',
+        encrypted: isCoreKey ? false : vals.securityLevel === 'CONFIDENTIAL' ? true : !!vals.encrypted,
+        maskRule: isCoreKey ? 'none' : vals.maskRule || 'none',
       };
 
       setAttrSaving(true);
@@ -1540,6 +1553,38 @@ export const ModelingModule: React.FC<ModelingModuleProps> = ({
                                 );
                               }
                               return <span className="text-gray-400 text-xs">-</span>;
+                            },
+                          },
+                          {
+                            title: '安全与脱敏',
+                            key: 'security',
+                            width: 175,
+                            render: (_, r) => {
+                              const lvl =
+                                r.securityLevel ||
+                                (r.encrypted
+                                  ? 'CONFIDENTIAL'
+                                  : r.maskRule && r.maskRule !== 'none'
+                                    ? 'SENSITIVE'
+                                    : 'PUBLIC');
+                              const meta = SECURITY_LEVEL_META[lvl] || SECURITY_LEVEL_META.PUBLIC;
+                              return (
+                                <Space size={4} wrap>
+                                  <Tag color={meta.color} className="m-0 text-[10px]">
+                                    {meta.shortLabel}
+                                  </Tag>
+                                  {r.encrypted && (
+                                    <Tag color="purple" className="m-0 text-[10px]">
+                                      AES密文
+                                    </Tag>
+                                  )}
+                                  {r.maskRule && r.maskRule !== 'none' && (
+                                    <Tag color="geekblue" className="m-0 text-[10px]">
+                                      {r.maskRule}
+                                    </Tag>
+                                  )}
+                                </Space>
+                              );
                             },
                           },
                           {
@@ -2377,6 +2422,117 @@ export const ModelingModule: React.FC<ModelingModuleProps> = ({
                 </Form.Item>
               </Col>
             </Row>
+          </div>
+
+          <div className="bg-purple-50/50 border border-purple-200 rounded p-2.5 mt-3">
+            <div className="text-xs font-semibold text-purple-800 mb-2">
+              S1. 数据安全分级、落库加密与动态脱敏策略（元数据驱动）
+            </div>
+            <Row gutter={12}>
+              <Col span={12}>
+                <Form.Item
+                  name="securityLevel"
+                  label="安全分级 (Security Level)"
+                  initialValue="PUBLIC"
+                >
+                  <Select
+                    disabled={editingAttrName === 'Code' || editingAttrName === 'Name'}
+                    onChange={(lvl) => {
+                      if (lvl === 'CONFIDENTIAL') {
+                        attrForm.setFieldValue('encrypted', true);
+                        if (!attrForm.getFieldValue('maskRule') || attrForm.getFieldValue('maskRule') === 'none') {
+                          attrForm.setFieldValue(
+                            'maskRule',
+                            attrForm.getFieldValue('dataType') === 'Number' ? 'amount' : 'idcard'
+                          );
+                        }
+                      } else if (lvl === 'SENSITIVE') {
+                        if (!attrForm.getFieldValue('maskRule') || attrForm.getFieldValue('maskRule') === 'none') {
+                          attrForm.setFieldValue(
+                            'maskRule',
+                            attrForm.getFieldValue('dataType') === 'Number' ? 'amount' : 'phone'
+                          );
+                        }
+                      } else if (lvl === 'PUBLIC') {
+                        attrForm.setFieldValue('encrypted', false);
+                        attrForm.setFieldValue('maskRule', 'none');
+                      }
+                    }}
+                    options={Object.entries(SECURITY_LEVEL_META).map(([k, v]) => ({
+                      value: k,
+                      label: v.label,
+                    }))}
+                  />
+                </Form.Item>
+              </Col>
+              <Col span={12}>
+                <Form.Item name="maskRule" label="动态脱敏规则 (Mask Rule)" initialValue="none">
+                  <Select
+                    disabled={editingAttrName === 'Code' || editingAttrName === 'Name'}
+                    options={MASK_RULE_OPTIONS.map((o) => ({
+                      value: o.value,
+                      label: o.label,
+                    }))}
+                  />
+                </Form.Item>
+              </Col>
+            </Row>
+            <Form.Item
+              noStyle
+              shouldUpdate={(prev, cur) =>
+                prev.securityLevel !== cur.securityLevel ||
+                prev.encrypted !== cur.encrypted ||
+                prev.maskRule !== cur.maskRule ||
+                prev.name !== cur.name
+              }
+            >
+              {({ getFieldValue }) => {
+                const secLvl = (getFieldValue('securityLevel') || 'PUBLIC') as keyof typeof SECURITY_LEVEL_META;
+                const isEnc = secLvl === 'CONFIDENTIAL' || !!getFieldValue('encrypted');
+                const ruleVal = getFieldValue('maskRule') || 'none';
+                const fieldName = String(getFieldValue('name') || 'attr_col').toLowerCase();
+                const matchedOpt = MASK_RULE_OPTIONS.find((o) => o.value === ruleVal);
+                const sampleRaw = matchedOpt?.sampleInput || '13812345678';
+                return (
+                  <div className="flex flex-col gap-1.5">
+                    <Row gutter={12} align="middle">
+                      <Col span={12}>
+                        <Form.Item
+                          name="encrypted"
+                          label="落库加密 (AES-256-GCM + 盲索引)"
+                          valuePropName="checked"
+                          className="mb-0"
+                        >
+                          <Switch
+                            checkedChildren="密文+盲索引"
+                            unCheckedChildren="明文存储"
+                            disabled={editingAttrName === 'Code' || editingAttrName === 'Name' || secLvl === 'CONFIDENTIAL'}
+                          />
+                        </Form.Item>
+                      </Col>
+                      <Col span={12}>
+                        <div className="text-xs bg-white border border-purple-100 rounded px-2 py-1 text-gray-600">
+                          <span>掩码预览：</span>
+                          <span className="font-mono text-gray-400 line-through mr-1">{sampleRaw}</span>
+                          <span>→</span>
+                          <span className="font-mono font-semibold text-purple-700 ml-1">
+                            {maskValueByRule(sampleRaw, ruleVal)}
+                          </span>
+                        </div>
+                      </Col>
+                    </Row>
+                    <div className="text-[11px] text-purple-800 leading-snug">
+                      {SECURITY_LEVEL_META[secLvl]?.description}
+                      {isEnc && (
+                        <span className="block font-mono text-[11px] text-purple-700 mt-0.5">
+                          DDL 预览：主列存 ENC:v1:... 随机密文，自动维护伴生列 {fieldName}_bidx (HMAC-SHA256) 支撑唯一性查重与精确检索。
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              }}
+            </Form.Item>
           </div>
         </Form>
       </Modal>

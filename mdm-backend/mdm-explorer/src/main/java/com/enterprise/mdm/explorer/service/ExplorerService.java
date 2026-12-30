@@ -3,6 +3,10 @@ package com.enterprise.mdm.explorer.service;
 import com.enterprise.mdm.common.api.PageResult;
 import com.enterprise.mdm.common.constant.MdmConstants;
 import com.enterprise.mdm.common.exception.MdmException;
+import com.enterprise.mdm.common.security.MdmSecurityContext;
+import com.enterprise.mdm.common.security.MdmSecurityContextHolder;
+import com.enterprise.mdm.common.security.SecurityAuditRecorder;
+import com.enterprise.mdm.common.util.CryptoService;
 import com.enterprise.mdm.common.util.IdentifierValidator;
 import com.enterprise.mdm.common.util.MaskingUtil;
 import com.enterprise.mdm.explorer.dto.MemberQueryRequest;
@@ -23,6 +27,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -43,6 +48,8 @@ public class ExplorerService {
     private final DynamicDdlService ddlService;
     private final VersionService versionService;
     private final RuleEngineService ruleEngineService;
+    private final CryptoService cryptoService;
+    private final ObjectProvider<SecurityAuditRecorder> auditRecorderProvider;
     private final JdbcTemplate jdbcTemplate;
     private final ObjectMapper objectMapper;
 
@@ -114,6 +121,8 @@ public class ExplorerService {
         List<Map<String, Object>> records = rows.stream()
                 .map(r -> {
                     Map<String, Object> mapped = mapRowToFrontend(r, colToAttr);
+                    decryptRecordInPlace(mapped, entity);
+                    applyMaskingForResponse(mapped, entity);
                     String code = String.valueOf(r.getOrDefault("code", ""));
                     mapped.put(MdmConstants.FIELD_ANNOTATION_COUNT, annotationCounts.getOrDefault(code, 0L));
                     return mapped;
@@ -216,6 +225,8 @@ public class ExplorerService {
 
         for (Map<String, Object> row : rows) {
             Map<String, Object> mapped = mapRowToFrontend(row, colToAttr);
+            decryptRecordInPlace(mapped, entity);
+            applyMaskingForResponse(mapped, entity);
             List<String> cells = new ArrayList<>();
             cells.add(csvEsc(mapped.get(MdmConstants.FIELD_CODE)));
             cells.add(csvEsc(mapped.get(MdmConstants.FIELD_NAME)));
@@ -263,8 +274,10 @@ public class ExplorerService {
 
         Map<String, String> colToAttr = buildColToAttrMap(entity);
         Map<String, Object> beforeMap = existingDb != null ? mapRowToFrontend(existingDb, colToAttr) : null;
-
         if (beforeMap != null) {
+            decryptRecordInPlace(beforeMap, entity);
+            // 防回写覆盖保护 (Masked Write-Back Guard)：防止脱敏掩码串覆盖真实明文/密文
+            applyMaskedWriteBackGuard(payload, beforeMap, entity);
             Map<String, Object> merged = new LinkedHashMap<>(beforeMap);
             merged.putAll(payload);
             payload = merged;
@@ -327,9 +340,20 @@ public class ExplorerService {
                 String col = ddlService.resolveColumnName(attr);
                 if (ddlService.isSystemReservedColumn(col)) continue;
                 if (finalData.containsKey(attr.getName())) {
-                    cols.add(col);
-                    placeholders.add("?");
-                    values.add(convertPgValue(finalData.get(attr.getName()), attr));
+                    Object rawVal = finalData.get(attr.getName());
+                    if (Boolean.TRUE.equals(attr.getEncrypted())) {
+                        String plainStr = rawVal == null ? null : String.valueOf(rawVal);
+                        cols.add(col);
+                        placeholders.add("?");
+                        values.add(plainStr == null || plainStr.isBlank() ? null : cryptoService.encrypt(plainStr));
+                        cols.add(ddlService.resolveBlindIndexColumnName(attr));
+                        placeholders.add("?");
+                        values.add(plainStr == null || plainStr.isBlank() ? null : cryptoService.blindIndex(plainStr));
+                    } else {
+                        cols.add(col);
+                        placeholders.add("?");
+                        values.add(convertPgValue(rawVal, attr));
+                    }
                 }
             }
 
@@ -345,6 +369,8 @@ public class ExplorerService {
             versionService.markVersionAwaitingRevalidation(resolvedVersionId);
 
             Map<String, Object> savedRow = mapRowToFrontend(findMemberRow(table, resolvedVersionId, muid, finalCode), colToAttr);
+            decryptRecordInPlace(savedRow, entity);
+            applyMaskingForResponse(savedRow, entity);
             savedRow.put(MdmConstants.FIELD_ANNOTATION_COUNT, 0L);
             return Map.of(
                     "saved", true,
@@ -372,8 +398,17 @@ public class ExplorerService {
                 String col = ddlService.resolveColumnName(attr);
                 if (ddlService.isSystemReservedColumn(col)) continue;
                 if (finalData.containsKey(attr.getName())) {
-                    setClauses.add(col + " = ?");
-                    values.add(convertPgValue(finalData.get(attr.getName()), attr));
+                    Object rawVal = finalData.get(attr.getName());
+                    if (Boolean.TRUE.equals(attr.getEncrypted())) {
+                        String plainStr = rawVal == null ? null : String.valueOf(rawVal);
+                        setClauses.add(col + " = ?");
+                        values.add(plainStr == null || plainStr.isBlank() ? null : cryptoService.encrypt(plainStr));
+                        setClauses.add(ddlService.resolveBlindIndexColumnName(attr) + " = ?");
+                        values.add(plainStr == null || plainStr.isBlank() ? null : cryptoService.blindIndex(plainStr));
+                    } else {
+                        setClauses.add(col + " = ?");
+                        values.add(convertPgValue(rawVal, attr));
+                    }
                 }
             }
             values.add(resolvedVersionId);
@@ -385,15 +420,18 @@ public class ExplorerService {
             );
 
             if (Boolean.TRUE.equals(entity.getAuditLog()) && beforeMap != null) {
-                List<Map<String, Object>> diffs = computeDiffs(entity, beforeMap, finalData);
+                var diffs = computeDiffs(entity, beforeMap, finalData);
                 if (!diffs.isEmpty()) {
-                    recordTransaction(table + "_tr", resolvedVersionId, finalCode, finalName, "UPDATE", operator, nextRev, diffs, beforeMap);
+                    recordTransaction(table + "_tr", resolvedVersionId, finalCode, finalName, "UPDATE", operator, nextRev,
+                            encryptDiffsForStorage(entity, diffs), encryptSnapshotForStorage(entity, beforeMap));
                 }
             }
             versionService.markVersionAwaitingRevalidation(resolvedVersionId);
 
             Map<String, Object> dbAfter = findMemberRow(table, resolvedVersionId, muid, finalCode);
             Map<String, Object> savedRow = mapRowToFrontend(dbAfter, colToAttr);
+            decryptRecordInPlace(savedRow, entity);
+            applyMaskingForResponse(savedRow, entity);
             Map<String, Long> annCnt = loadAnnotationCounts(table + "_an", resolvedVersionId, List.of(dbAfter));
             savedRow.put(MdmConstants.FIELD_ANNOTATION_COUNT, annCnt.getOrDefault(finalCode, 0L));
             return Map.of(
@@ -431,7 +469,8 @@ public class ExplorerService {
         Map<String, String> colToAttr = buildColToAttrMap(entity);
         Map<String, MdmAttribute> attrByName = buildAttrByName(entity);
         Map<String, Object> record = mapRowToFrontend(dbRow, colToAttr);
-        List<Map<String, Object>> peers = ruleEngineService.loadActiveMembers(entity, resolvedVersionId);
+        decryptRecordInPlace(record, entity);
+        var peers = ruleEngineService.loadActiveMembers(entity, resolvedVersionId);
 
         RuleEvalResultDto eval = ruleEngineService.evaluateRecord(modelKey, entityKey, resolvedVersionId, record, peers);
         List<String> setClauses = new ArrayList<>();
@@ -462,8 +501,16 @@ public class ExplorerService {
                     if (attr != null) {
                         String col = ddlService.resolveColumnName(attr);
                         if (!ddlService.isSystemReservedColumn(col) && updatedCols.add(col)) {
-                            setClauses.add(col + " = ?");
-                            params.add(convertPgValue(nv, attr));
+                            if (Boolean.TRUE.equals(attr.getEncrypted())) {
+                                String plainStr = nv == null ? null : String.valueOf(nv);
+                                setClauses.add(col + " = ?");
+                                params.add(plainStr == null || plainStr.isBlank() ? null : cryptoService.encrypt(plainStr));
+                                setClauses.add(ddlService.resolveBlindIndexColumnName(attr) + " = ?");
+                                params.add(plainStr == null || plainStr.isBlank() ? null : cryptoService.blindIndex(plainStr));
+                            } else {
+                                setClauses.add(col + " = ?");
+                                params.add(convertPgValue(nv, attr));
+                            }
                         }
                     }
                 }
@@ -479,6 +526,8 @@ public class ExplorerService {
 
         Map<String, Object> updatedDb = findMemberRow(table, resolvedVersionId, muid, null);
         Map<String, Object> updatedRow = mapRowToFrontend(updatedDb, colToAttr);
+        decryptRecordInPlace(updatedRow, entity);
+        applyMaskingForResponse(updatedRow, entity);
         Map<String, Long> annCnt = loadAnnotationCounts(table + "_an", resolvedVersionId, List.of(updatedDb));
         updatedRow.put(MdmConstants.FIELD_ANNOTATION_COUNT, annCnt.getOrDefault(String.valueOf(updatedDb.get("code")), 0L));
 
@@ -679,11 +728,41 @@ public class ExplorerService {
         List<Map<String, Object>> rows = (memberCode != null && !memberCode.isBlank())
                 ? jdbcTemplate.queryForList(sql, resolvedVersionId, memberCode)
                 : jdbcTemplate.queryForList(sql, resolvedVersionId);
+        Map<String, MdmAttribute> attrByName = buildAttrByName(entity);
+        MdmSecurityContext secCtx = MdmSecurityContextHolder.get();
         for (Map<String, Object> r : rows) {
             Object d = r.get("diffs");
             if (d instanceof String s) {
                 try {
-                    r.put("diffs", objectMapper.readValue(s, new TypeReference<List<Map<String, Object>>>() {}));
+                    List<?> parsed = objectMapper.readValue(s, List.class);
+                    List<Object> maskedDiffs = new ArrayList<>();
+                    for (Object item : parsed) {
+                        if (item instanceof Map<?, ?> rawMap) {
+                            Map<String, Object> dm = new LinkedHashMap<>();
+                            for (Map.Entry<?, ?> e : rawMap.entrySet()) {
+                                dm.put(String.valueOf(e.getKey()), e.getValue());
+                            }
+                            String field = dm.get("field") != null ? String.valueOf(dm.get("field")) : null;
+                            MdmAttribute attr = field != null ? attrByName.get(field) : null;
+                            if (attr != null) {
+                                String oldV = dm.get("oldValue") != null ? String.valueOf(dm.get("oldValue")) : "";
+                                String newV = dm.get("newValue") != null ? String.valueOf(dm.get("newValue")) : "";
+                                if (Boolean.TRUE.equals(attr.getEncrypted())) {
+                                    oldV = cryptoService.decrypt(oldV);
+                                    newV = cryptoService.decrypt(newV);
+                                }
+                                if (secCtx.shouldMask(entityKey, attr.getName(), attr.getSecurityLevel())) {
+                                    String rule = MaskingUtil.resolveEffectiveMaskRule(attr.getMaskRule(), attr.getDataType(), attr.getName());
+                                    oldV = oldV.isEmpty() ? "" : String.valueOf(MaskingUtil.maskValue(oldV, rule));
+                                    newV = newV.isEmpty() ? "" : String.valueOf(MaskingUtil.maskValue(newV, rule));
+                                }
+                                dm.put("oldValue", oldV);
+                                dm.put("newValue", newV);
+                            }
+                            maskedDiffs.add(dm);
+                        }
+                    }
+                    r.put("diffs", maskedDiffs);
                 } catch (Exception ignored) {}
             }
         }
@@ -737,6 +816,8 @@ public class ExplorerService {
 
         Map<String, String> colToAttr = buildColToAttrMap(entity);
         Map<String, Object> currentFrontend = mapRowToFrontend(currentDb, colToAttr);
+        decryptRecordInPlace(currentFrontend, entity);
+        decryptRecordInPlace(snapshot, entity);
 
         String op = (operator != null && !operator.isBlank()) ? operator : "admin";
         long nextRev = ((Number) currentDb.getOrDefault("revision_id", 1L)).longValue() + 1;
@@ -745,7 +826,7 @@ public class ExplorerService {
         String restoredType = String.valueOf(snapshot.getOrDefault(MdmConstants.FIELD_MEMBER_TYPE, currentDb.get("member_type")));
         String restoredInput = String.valueOf(snapshot.getOrDefault(MdmConstants.FIELD_INPUT_STATUS, currentDb.get("input_status")));
 
-        List<Map<String, Object>> peers = ruleEngineService.loadActiveMembers(entity, resolvedVersionId);
+        var peers = ruleEngineService.loadActiveMembers(entity, resolvedVersionId);
         RuleEvalResultDto eval = ruleEngineService.evaluateRecord(modelKey, entityKey, resolvedVersionId, snapshot, peers);
 
         List<String> setClauses = new ArrayList<>(List.of(
@@ -762,8 +843,17 @@ public class ExplorerService {
             String col = ddlService.resolveColumnName(attr);
             if (ddlService.isSystemReservedColumn(col)) continue;
             if (snapshot.containsKey(attr.getName())) {
-                setClauses.add(col + " = ?");
-                params.add(convertPgValue(snapshot.get(attr.getName()), attr));
+                Object snapVal = snapshot.get(attr.getName());
+                if (Boolean.TRUE.equals(attr.getEncrypted())) {
+                    String plainStr = snapVal == null ? null : cryptoService.decrypt(String.valueOf(snapVal));
+                    setClauses.add(col + " = ?");
+                    params.add(plainStr == null || plainStr.isBlank() ? null : cryptoService.encrypt(plainStr));
+                    setClauses.add(ddlService.resolveBlindIndexColumnName(attr) + " = ?");
+                    params.add(plainStr == null || plainStr.isBlank() ? null : cryptoService.blindIndex(plainStr));
+                } else {
+                    setClauses.add(col + " = ?");
+                    params.add(convertPgValue(snapVal, attr));
+                }
             }
         }
         String targetMuid = String.valueOf(currentDb.get("muid"));
@@ -775,17 +865,20 @@ public class ExplorerService {
                 params.toArray()
         );
 
-        List<Map<String, Object>> diffs = computeDiffs(entity, currentFrontend, snapshot);
-        recordTransaction(trTable, resolvedVersionId, restoredCode, restoredName, "ROLLBACK", op, nextRev, diffs, currentFrontend);
+        var diffs = computeDiffs(entity, currentFrontend, snapshot);
+        recordTransaction(trTable, resolvedVersionId, restoredCode, restoredName, "ROLLBACK", op, nextRev,
+                encryptDiffsForStorage(entity, diffs), encryptSnapshotForStorage(entity, currentFrontend));
         versionService.markVersionAwaitingRevalidation(resolvedVersionId);
 
         Map<String, Object> restoredRow = mapRowToFrontend(findMemberRow(table, resolvedVersionId, targetMuid, restoredCode), colToAttr);
+        decryptRecordInPlace(restoredRow, entity);
+        applyMaskingForResponse(restoredRow, entity);
         return Map.of(
                 "rolledBack", true,
                 "sourceTxId", txId,
                 "record", restoredRow,
                 "validationStatus", eval.getValidationStatus(),
-                "diffs", diffs
+                "diffs", maskDiffsForResponse(entity, diffs)
         );
     }
 
@@ -970,7 +1063,8 @@ public class ExplorerService {
         }
 
         if (req.getKeyword() != null && !req.getKeyword().isBlank()) {
-            String like = "%" + req.getKeyword().trim() + "%";
+            String trimmedKw = req.getKeyword().trim();
+            String like = "%" + trimmedKw + "%";
             List<String> kwClauses = new ArrayList<>();
             kwClauses.add("code ILIKE ?");
             params.add(like);
@@ -979,8 +1073,13 @@ public class ExplorerService {
             for (MdmAttribute a : entity.getAttributes()) {
                 String col = ddlService.resolveColumnName(a);
                 if (!ddlService.isSystemReservedColumn(col)) {
-                    kwClauses.add("CAST(" + col + " AS TEXT) ILIKE ?");
-                    params.add(like);
+                    if (Boolean.TRUE.equals(a.getEncrypted())) {
+                        kwClauses.add(ddlService.resolveBlindIndexColumnName(a) + " = ?");
+                        params.add(cryptoService.blindIndex(trimmedKw));
+                    } else {
+                        kwClauses.add("CAST(" + col + " AS TEXT) ILIKE ?");
+                        params.add(like);
+                    }
                 }
             }
             where.append(" AND (").append(String.join(" OR ", kwClauses)).append(")");
@@ -1016,7 +1115,11 @@ public class ExplorerService {
                     case "is_empty" -> condSqls.add("(" + col + " IS NULL OR TRIM(CAST(" + col + " AS TEXT)) = '')");
                     case "not_empty" -> condSqls.add("(" + col + " IS NOT NULL AND TRIM(CAST(" + col + " AS TEXT)) <> '')");
                     case "eq" -> {
-                        if (isNumeric) {
+                        if (attr != null && Boolean.TRUE.equals(attr.getEncrypted())) {
+                            String bidxCol = ddlService.resolveBlindIndexColumnName(attr);
+                            condSqls.add(bidxCol + " = ?");
+                            params.add(cryptoService.blindIndex(val));
+                        } else if (isNumeric) {
                             BigDecimal bd = tryParseDecimal(val);
                             if (bd != null) {
                                 condSqls.add(col + " = ?");
@@ -1036,7 +1139,11 @@ public class ExplorerService {
                         }
                     }
                     case "neq" -> {
-                        if (isNumeric) {
+                        if (attr != null && Boolean.TRUE.equals(attr.getEncrypted())) {
+                            String bidxCol = ddlService.resolveBlindIndexColumnName(attr);
+                            condSqls.add("(" + bidxCol + " IS NULL OR " + bidxCol + " <> ?)");
+                            params.add(cryptoService.blindIndex(val));
+                        } else if (isNumeric) {
                             BigDecimal bd = tryParseDecimal(val);
                             if (bd != null) {
                                 condSqls.add("(" + col + " IS NULL OR " + col + " <> ?)");
@@ -1237,6 +1344,123 @@ public class ExplorerService {
         return out;
     }
 
+    /**
+     * 特权单次揭秘查看敏感明文（强制校验 unmask_view 权限并写入 UNMASK_VIEW 审计日志）
+     */
+    public Map<String, Object> revealMemberField(
+            String modelKey,
+            String entityKey,
+            String versionId,
+            String code,
+            String fieldName,
+            String reason) {
+        MdmSecurityContext ctx = MdmSecurityContextHolder.get();
+        if (!ctx.canRevealSensitive()) {
+            throw new MdmException(403, "当前角色 [" + ctx.getRoleName() + "] 未授予单次揭秘权限 (unmask_view)");
+        }
+        if (fieldName == null || fieldName.isBlank()) {
+            throw new MdmException(400, "必须指定需要揭秘的字段名 (fieldName)");
+        }
+        String resolvedVersionId = resolveVersion(modelKey, versionId, null);
+        EntityDetailDto entity = modelingService.getEntityDetail(modelKey, entityKey);
+        MdmAttribute targetAttr = entity.getAttributes().stream()
+                .filter(a -> fieldName.equals(a.getName()))
+                .findFirst()
+                .orElseThrow(() -> new MdmException(404, "属性不存在: " + fieldName));
+
+        String table = IdentifierValidator.requireSafeIdentifier(entity.getTableName(), "物理表");
+        Map<String, Object> dbRow = findMemberRow(table, resolvedVersionId, null, code);
+        if (dbRow == null) {
+            dbRow = findMemberRow(table, resolvedVersionId, code, null);
+        }
+        if (dbRow == null) {
+            throw new MdmException(404, "未找到成员: " + code);
+        }
+        String col = ddlService.resolveColumnName(targetAttr);
+        Object rawVal = dbRow.get(col);
+        if (rawVal == null) {
+            rawVal = dbRow.get(col.toLowerCase(Locale.ROOT));
+        }
+        Object plainVal = rawVal;
+        if (Boolean.TRUE.equals(targetAttr.getEncrypted()) && rawVal != null) {
+            plainVal = cryptoService.decrypt(String.valueOf(rawVal));
+        }
+
+        SecurityAuditRecorder recorder = auditRecorderProvider.getIfAvailable();
+        if (recorder != null) {
+            String detail = "查看敏感字段明文: " + fieldName
+                    + (reason != null && !reason.isBlank() ? "（原因: " + reason.trim() + "）" : "");
+            recorder.recordAudit(
+                    ctx.getUsername(),
+                    "UNMASK_VIEW",
+                    modelKey + ":" + entityKey + ":" + code,
+                    detail
+            );
+        }
+
+        Map<String, Object> res = new LinkedHashMap<>();
+        res.put("code", code);
+        res.put("fieldName", fieldName);
+        res.put("plainValue", plainVal);
+        res.put("audited", true);
+        res.put("operator", ctx.getUsername());
+        return res;
+    }
+
+    private void decryptRecordInPlace(Map<String, Object> record, EntityDetailDto entity) {
+        if (record == null || entity == null || entity.getAttributes() == null) return;
+        for (MdmAttribute attr : entity.getAttributes()) {
+            if (Boolean.TRUE.equals(attr.getEncrypted())) {
+                Object val = record.get(attr.getName());
+                if (val != null) {
+                    record.put(attr.getName(), cryptoService.decrypt(String.valueOf(val)));
+                }
+            }
+        }
+    }
+
+    private void applyMaskingForResponse(Map<String, Object> record, EntityDetailDto entity) {
+        if (record == null || entity == null || entity.getAttributes() == null) return;
+        MdmSecurityContext ctx = MdmSecurityContextHolder.get();
+        List<String> maskedFields = new ArrayList<>();
+        for (MdmAttribute attr : entity.getAttributes()) {
+            if (ctx.shouldMask(entity.getEntityKey(), attr.getName(), attr.getSecurityLevel())) {
+                maskedFields.add(attr.getName());
+                Object val = record.get(attr.getName());
+                if (val != null && !String.valueOf(val).isBlank()) {
+                    String rule = MaskingUtil.resolveEffectiveMaskRule(attr.getMaskRule(), attr.getDataType(), attr.getName());
+                    record.put(attr.getName(), MaskingUtil.maskValue(val, rule));
+                }
+            }
+        }
+        if (!maskedFields.isEmpty()) {
+            record.put(MdmConstants.FIELD_MASKED_FIELDS, maskedFields);
+        }
+    }
+
+    private void applyMaskedWriteBackGuard(Map<String, Object> payload, Map<String, Object> beforeMap, EntityDetailDto entity) {
+        if (payload == null || beforeMap == null || entity == null || entity.getAttributes() == null) return;
+        MdmSecurityContext ctx = MdmSecurityContextHolder.get();
+        for (MdmAttribute attr : entity.getAttributes()) {
+            String key = attr.getName();
+            if (!payload.containsKey(key)) continue;
+            boolean maskedForRole = ctx.shouldMask(entity.getEntityKey(), key, attr.getSecurityLevel());
+            Object incoming = payload.get(key);
+            Object original = beforeMap.get(key);
+            if (maskedForRole) {
+                payload.put(key, original);
+                continue;
+            }
+            if (incoming != null && original != null) {
+                String rule = MaskingUtil.resolveEffectiveMaskRule(attr.getMaskRule(), attr.getDataType(), key);
+                String expectedMask = String.valueOf(MaskingUtil.maskValue(original, rule));
+                if (expectedMask != null && expectedMask.equals(String.valueOf(incoming))) {
+                    payload.put(key, original);
+                }
+            }
+        }
+    }
+
     private Object convertPgValue(Object val, MdmAttribute attr) {
         if (val == null) return null;
         if ("Number".equalsIgnoreCase(attr.getDataType())) {
@@ -1305,6 +1529,60 @@ public class ExplorerService {
             ));
         }
         return diffs;
+    }
+
+    private List<java.util.Map<String, Object>> encryptDiffsForStorage(
+            EntityDetailDto entity, List<java.util.Map<String, Object>> diffs) {
+        Map<String, MdmAttribute> attrByName = buildAttrByName(entity);
+        List<java.util.Map<String, Object>> out = new ArrayList<>(diffs.size());
+        for (Map<String, Object> d : diffs) {
+            Map<String, Object> copy = new LinkedHashMap<>(d);
+            String field = copy.get("field") != null ? String.valueOf(copy.get("field")) : null;
+            MdmAttribute attr = field != null ? attrByName.get(field) : null;
+            if (attr != null && Boolean.TRUE.equals(attr.getEncrypted())) {
+                String oldV = copy.get("oldValue") != null ? String.valueOf(copy.get("oldValue")) : "";
+                String newV = copy.get("newValue") != null ? String.valueOf(copy.get("newValue")) : "";
+                copy.put("oldValue", oldV.isBlank() ? "" : cryptoService.encrypt(oldV));
+                copy.put("newValue", newV.isBlank() ? "" : cryptoService.encrypt(newV));
+            }
+            out.add(copy);
+        }
+        return out;
+    }
+
+    private Map<String, Object> encryptSnapshotForStorage(EntityDetailDto entity, Map<String, Object> snapshot) {
+        if (snapshot == null) return null;
+        Map<String, Object> copy = new LinkedHashMap<>(snapshot);
+        for (MdmAttribute attr : entity.getAttributes()) {
+            if (Boolean.TRUE.equals(attr.getEncrypted()) && copy.containsKey(attr.getName())) {
+                Object val = copy.get(attr.getName());
+                if (val != null && !String.valueOf(val).isBlank()) {
+                    copy.put(attr.getName(), cryptoService.encrypt(String.valueOf(val)));
+                }
+            }
+        }
+        return copy;
+    }
+
+    private List<java.util.Map<String, Object>> maskDiffsForResponse(
+            EntityDetailDto entity, List<java.util.Map<String, Object>> diffs) {
+        Map<String, MdmAttribute> attrByName = buildAttrByName(entity);
+        MdmSecurityContext secCtx = MdmSecurityContextHolder.get();
+        List<java.util.Map<String, Object>> out = new ArrayList<>(diffs.size());
+        for (Map<String, Object> d : diffs) {
+            Map<String, Object> copy = new LinkedHashMap<>(d);
+            String field = copy.get("field") != null ? String.valueOf(copy.get("field")) : null;
+            MdmAttribute attr = field != null ? attrByName.get(field) : null;
+            if (attr != null && secCtx.shouldMask(entity.getEntityKey(), attr.getName(), attr.getSecurityLevel())) {
+                String rule = MaskingUtil.resolveEffectiveMaskRule(attr.getMaskRule(), attr.getDataType(), attr.getName());
+                String oldV = copy.get("oldValue") != null ? String.valueOf(copy.get("oldValue")) : "";
+                String newV = copy.get("newValue") != null ? String.valueOf(copy.get("newValue")) : "";
+                copy.put("oldValue", oldV.isEmpty() ? "" : String.valueOf(MaskingUtil.maskValue(oldV, rule)));
+                copy.put("newValue", newV.isEmpty() ? "" : String.valueOf(MaskingUtil.maskValue(newV, rule)));
+            }
+            out.add(copy);
+        }
+        return out;
     }
 
     private void recordTransaction(

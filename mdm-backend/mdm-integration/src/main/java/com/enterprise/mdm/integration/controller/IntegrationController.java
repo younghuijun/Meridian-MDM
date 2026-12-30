@@ -4,6 +4,7 @@ import com.enterprise.mdm.common.api.ApiResponse;
 import com.enterprise.mdm.integration.entity.MdmImportBatch;
 import com.enterprise.mdm.integration.entity.MdmPushTarget;
 import com.enterprise.mdm.integration.entity.MdmStagingRow;
+import com.enterprise.mdm.integration.entity.MdmSubscriptionApiKey;
 import com.enterprise.mdm.integration.entity.MdmSubscriptionView;
 import com.enterprise.mdm.integration.service.IntegrationService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -139,22 +140,49 @@ public class IntegrationController {
         return ApiResponse.ok(integrationService.saveSubscriptionView(view));
     }
 
-    @Operation(summary = "下游消费订阅视图数据（自动解析 VersionFlag + 脱敏）")
+    @Operation(summary = "下游消费订阅视图数据（支持 X-Mdm-Api-Key 鉴权、自动解析 VersionFlag + 脱敏）")
     @GetMapping("/open/views/{viewCode}")
-    public ApiResponse<Map<String, Object>> consumeView(@PathVariable String viewCode) {
-        return ApiResponse.ok(integrationService.querySubscriptionViewData(viewCode));
+    public ApiResponse<java.util.Map<String, Object>> consumeView(
+            @PathVariable String viewCode,
+            @RequestHeader(value = "X-Mdm-Api-Key", required = false) String apiKey) {
+        return ApiResponse.ok(integrationService.querySubscriptionViewData(viewCode, apiKey));
     }
 
-    @Operation(summary = "查询下游推送目标列表")
+    @Operation(summary = "查询下游推送目标列表（凭证掩码回显）")
     @GetMapping("/push-targets")
     public ApiResponse<List<MdmPushTarget>> listPushTargets() {
         return ApiResponse.ok(integrationService.listPushTargets());
+    }
+
+    @Operation(summary = "保存下游推送目标（自动对 authSecret 执行 AES-256-GCM 加密存储）")
+    @PostMapping("/push-targets")
+    public ApiResponse<MdmPushTarget> savePushTarget(@RequestBody MdmPushTarget target) {
+        return ApiResponse.ok(integrationService.savePushTarget(target));
     }
 
     @Operation(summary = "立即触发一次下游数据推送")
     @PostMapping("/push-targets/{targetId}/trigger")
     public ApiResponse<MdmPushTarget> triggerPush(@PathVariable String targetId) {
         return ApiResponse.ok(integrationService.triggerPush(targetId));
+    }
+
+    @Operation(summary = "查询订阅消费端 API Key 列表（仅展示前缀与状态，不暴露哈希/明文）")
+    @GetMapping("/api-keys")
+    public ApiResponse<List<MdmSubscriptionApiKey>> listApiKeys() {
+        return ApiResponse.ok(integrationService.listApiKeys());
+    }
+
+    @Operation(summary = "生成订阅消费端 API Key（仅创建时返回一次完整明文，落库仅存 SHA-256 哈希）")
+    @PostMapping("/api-keys")
+    public ApiResponse<java.util.Map<String, Object>> createApiKey(@RequestBody CreateApiKeyReq req) {
+        return ApiResponse.ok(integrationService.createApiKey(req.getConsumerName(), req.getAllowedViews()));
+    }
+
+    @Operation(summary = "吊销订阅消费端 API Key")
+    @DeleteMapping("/api-keys/{id}")
+    public ApiResponse<Void> revokeApiKey(@PathVariable String id) {
+        integrationService.revokeApiKey(id);
+        return ApiResponse.ok(null);
     }
 
     @Data
@@ -176,5 +204,11 @@ public class IntegrationController {
         private String targetEntity;
         private String versionId;
         private String operator;
+    }
+
+    @Data
+    public static class CreateApiKeyReq {
+        private String consumerName;
+        private List<String> allowedViews;
     }
 }

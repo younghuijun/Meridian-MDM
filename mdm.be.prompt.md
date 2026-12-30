@@ -13,7 +13,7 @@
 | :--- | :--- | :--- | :--- |
 | **运行时与框架** | Java + Spring Boot | JDK 17 / Boot 3.4.3 | 模块化单体聚合工程，统一 RESTful API 与依赖注入 |
 | **主关系数据库** | PostgreSQL | PG 17 (`pgvector:pg17`) | 静态元数据存储、`JSONB` 动态规则 AST 与扩展载荷、`pg_trgm` 模糊查重、动态物理表存储 |
-| **数据访问与迁移** | MyBatis-Plus + JdbcTemplate + Flyway | 3.5.9 / Boot 3.4.3 | MyBatis-Plus 负责静态元数据表 CRUD（含 `PgJsonbStringTypeHandler`）；`JdbcTemplate` 执行动态物理表 DDL/DML 与 `mdm_sub` 订阅视图 DDL；Flyway 管理 `V1__init_mdm_schema.sql`、`V2__governance_validation_and_staging.sql`、`V3__precreate_staging_tables.sql`、`V4__enforce_soft_delete_and_audit_log.sql`、`V5__normalize_dynamic_table_names.sql` 及规划中的 `V6__subscription_distribution_upgrade.sql` |
+| **数据访问与迁移** | MyBatis-Plus + JdbcTemplate + Flyway | 3.5.9 / Boot 3.4.3 | MyBatis-Plus 负责静态元数据表 CRUD（含 `PgJsonbStringTypeHandler`）；`JdbcTemplate` 执行动态物理表 DDL/DML 与 `mdm_sub` 订阅视图 DDL；Flyway 管理 `V1__init_mdm_schema.sql` 至 `V7__align_subscription_api_key_schema.sql`（含 `V6__security_encryption_and_masking.sql` 数据安全分级、AES-256-GCM 加密、盲索引、推送凭证加密与订阅 API Key 哈希表） |
 | **缓存与广播总线** | Caffeine + Redis 7 | Boot Starter / Redis 7 | Caffeine 本地缓存预编译规则；Redis Pub/Sub（`mdm:rule:reload`、`mdm:meta:reload`）广播热更新 |
 | **规则编排引擎** | LiteFlow + AviatorScript | 2.12.4 / 5.4.3 | LiteFlow 编排规则执行链（`autoFillNode -> dynamicRuleEvalNode -> statusCalcNode`）；Aviator 开启白名单沙箱执行动态表达式 |
 | **批量导入导出** | EasyExcel | 4.0.3 | 低内存流式解析 `.xlsx` / `.xls` / `.csv` 进入暂存批次表 |
