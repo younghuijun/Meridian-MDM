@@ -424,6 +424,7 @@ export interface SubscriptionView {
   // 协议与状态
   protocols?: ('WEB_API' | 'MQ' | 'DB_VIEW')[];
   mqConfig?: SubscriptionMqConfig;
+  dbViewConfig?: SubscriptionDbViewConfig;
   subscribers?: string[];
   status: 'Active' | 'Disabled' | 'Paused';
   createdBy?: string;
@@ -460,6 +461,14 @@ export interface SubscriptionMqConfig {
   triggers: MqTriggerType[];
   keyStrategy: MqKeyStrategy;
   maxRetries: number;
+}
+
+export interface SubscriptionDbViewConfig {
+  enabled: boolean;
+  schemaName: string;
+  viewName: string;
+  autoRebuildOnFlagSwitch: boolean;
+  grantedDbRoles: string[];
 }
 
 export interface MqDeliveryLog {

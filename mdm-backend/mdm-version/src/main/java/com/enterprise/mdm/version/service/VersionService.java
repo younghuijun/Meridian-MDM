@@ -12,9 +12,11 @@ import com.enterprise.mdm.modeling.service.DynamicDdlService;
 import com.enterprise.mdm.version.entity.MdmModelVersion;
 import com.enterprise.mdm.version.entity.MdmVersionFlag;
 import com.enterprise.mdm.version.enums.VersionStatus;
+import com.enterprise.mdm.version.event.VersionLifecycleEvent;
 import com.enterprise.mdm.version.mapper.MdmModelVersionMapper;
 import com.enterprise.mdm.version.mapper.MdmVersionFlagMapper;
 import lombok.RequiredArgsConstructor;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -37,6 +39,7 @@ public class VersionService {
     private final MdmAttributeMapper attributeMapper;
     private final DynamicDdlService dynamicDdlService;
     private final JdbcTemplate jdbcTemplate;
+    private final ApplicationEventPublisher eventPublisher;
 
     public List<MdmModelVersion> listVersions(String modelKey) {
         LambdaQueryWrapper<MdmModelVersion> qw = new LambdaQueryWrapper<>();
@@ -133,6 +136,10 @@ public class VersionService {
 
         ver.setStatus(VersionStatus.Committed.name());
         versionMapper.updateById(ver);
+        eventPublisher.publishEvent(new VersionLifecycleEvent(
+                this, VersionLifecycleEvent.Type.VERSION_COMMITTED,
+                ver.getModelKey(), ver.getId(), null, ver.getCreatedBy()
+        ));
         return ver;
     }
 
@@ -233,6 +240,10 @@ public class VersionService {
             flag.setUpdatedAt(LocalDateTime.now().format(FMT));
             flag.setUpdatedBy(operator != null ? operator : "system");
             flagMapper.insert(flag);
+            eventPublisher.publishEvent(new VersionLifecycleEvent(
+                    this, VersionLifecycleEvent.Type.FLAG_CHANGED,
+                    modelKey, versionId, flagName, flag.getUpdatedBy()
+            ));
             return flag;
         }
         existing.setVersionId(versionId);
@@ -240,6 +251,10 @@ public class VersionService {
         existing.setUpdatedAt(LocalDateTime.now().format(FMT));
         existing.setUpdatedBy(operator != null ? operator : "system");
         flagMapper.updateById(existing);
+        eventPublisher.publishEvent(new VersionLifecycleEvent(
+                this, VersionLifecycleEvent.Type.FLAG_CHANGED,
+                modelKey, versionId, flagName, existing.getUpdatedBy()
+        ));
         return existing;
     }
 

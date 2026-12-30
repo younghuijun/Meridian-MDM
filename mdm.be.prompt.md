@@ -13,7 +13,7 @@
 | :--- | :--- | :--- | :--- |
 | **运行时与框架** | Java + Spring Boot | JDK 17 / Boot 3.4.3 | 模块化单体聚合工程，统一 RESTful API 与依赖注入 |
 | **主关系数据库** | PostgreSQL | PG 17 (`pgvector:pg17`) | 静态元数据存储、`JSONB` 动态规则 AST 与扩展载荷、`pg_trgm` 模糊查重、动态物理表存储 |
-| **数据访问与迁移** | MyBatis-Plus + JdbcTemplate + Flyway | 3.5.9 / Boot 3.4.3 | MyBatis-Plus 负责静态元数据表 CRUD（含 `PgJsonbStringTypeHandler`）；`JdbcTemplate` 执行动态物理表 DDL/DML 与 `mdm_sub` 订阅视图 DDL；Flyway 管理 `V1__init_mdm_schema.sql` 至 `V7__align_subscription_api_key_schema.sql`（含 `V6__security_encryption_and_masking.sql` 数据安全分级、AES-256-GCM 加密、盲索引、推送凭证加密与订阅 API Key 哈希表） |
+| **数据访问与迁移** | MyBatis-Plus + JdbcTemplate + Flyway | 3.5.9 / Boot 3.4.3 | MyBatis-Plus 负责静态元数据表 CRUD（含 `PgJsonbStringTypeHandler`）；`JdbcTemplate` 执行动态物理表 DDL/DML 与 `mdm_sub` 实时普通视图 DDL；Flyway 管理 `V1__init_mdm_schema.sql` 至 `V8__subscription_distribution_full.sql`（含 `V6`/`V7` 数据安全分级、AES-256-GCM 加密、盲索引与 `V8` 全协议数据订阅与分发：`mdm_sub` Schema、API 调用审计日志、Kafka MQ 连接器与 Outbox 投递日志） |
 | **缓存与广播总线** | Caffeine + Redis 7 | Boot Starter / Redis 7 | Caffeine 本地缓存预编译规则；Redis Pub/Sub（`mdm:rule:reload`、`mdm:meta:reload`）广播热更新 |
 | **规则编排引擎** | LiteFlow + AviatorScript | 2.12.4 / 5.4.3 | LiteFlow 编排规则执行链（`autoFillNode -> dynamicRuleEvalNode -> statusCalcNode`）；Aviator 开启白名单沙箱执行动态表达式 |
 | **批量导入导出** | EasyExcel | 4.0.3 | 低内存流式解析 `.xlsx` / `.xls` / `.csv` 进入暂存批次表 |
@@ -32,9 +32,9 @@ mdm-backend/
 ├── mdm-version/                     # 版本域：Open/Locked/Committed 状态机、AllowVersionCommit 全模型校验封版门禁、数据/规则变更失效标记、版本快照复制、VersionFlag 指针绑定
 ├── mdm-rule-engine/                 # 规则域：LiteFlow 流水线、Aviator 沙箱、4 大规则模式执行器、Caffeine+Redis 热更新、样本试跑、Dry-Run 与统一全量校验作业引擎（ValidationJobService + ValidationL1Checker）
 ├── mdm-explorer/                    # 浏览域：动态成员分页多维过滤（含 active_status 启停与 is_deleted 软删除语义分离）、成员 CRUD 与自动清洗校验、批注(_an)、字段 Diff 审计与回滚(_tr)、派生层级树
-├── mdm-integration/                 # 集成域：数据导入（EXCEL/API/STAGING 三类方式，API 暂缓）与暂存批次管理（4 种 ImportType）、暂存表批次预保存与读取、Staging DDL/INSERT 生成、L1+L3+模式D 预检、异常行在线修正与跳过、批量合并入主表；主数据订阅与分发（实体/SCD2、派生层级、集合共 7 种视图格式，PG mdm_sub 真实只读视图，Web API 客户端 Token 鉴权与增量拉取，Outbox 事务发件箱 + MQ/Webhook SPI 分发与重试）
+├── mdm-integration/                 # 集成域：数据导入（EXCEL/API/STAGING 三类方式，API 暂缓）与暂存批次管理（4 种 ImportType）、暂存表批次预保存与读取、Staging DDL/INSERT 生成、L1+L3+模式D 预检、异常行在线修正与跳过、批量合并入主表；全协议主数据订阅与分发（实体/SCD2、派生层级、集合共 7 种 MDS 格式，PG mdm_sub 实时普通视图 CREATE OR REPLACE VIEW 与切标自动重建，Web API + X-API-Key 鉴权网关与调用审计/沙箱，Apache Kafka 连接器 + CloudEvents 1.0 Outbox 投递与死信重投）
 ├── mdm-system/                      # 安全域：组织机构树、三层 RBAC（功能/对象列掩码/行级过滤）、用户管理、JWT 登录鉴权、操作审计日志
-└── mdm-bootstrap/                   # 启动域：MdmApplication 入口、Flyway 脚本 V1–V5（及规划 V6）、CORS/Redis 配置、MdmDataInitializer 种子加载器
+└── mdm-bootstrap/                   # 启动域：MdmApplication 入口、Flyway 脚本 V1–V8、CORS/Redis 配置、MdmDataInitializer 种子加载器
 ```
 
 ---
@@ -43,11 +43,11 @@ mdm-backend/
 
 ### 4.1 元数据表与动态物理表分离设计
 
-1. **静态元数据表（由 Flyway `V1__init_mdm_schema.sql`、`V2__governance_validation_and_staging.sql`、`V3__precreate_staging_tables.sql`、`V4__enforce_soft_delete_and_audit_log.sql` 与 `V5__normalize_dynamic_table_names.sql` 托管，共 19 张表）**：
-   - **建模域**：`mdm_model`、`mdm_entity`（含自动派生的 `staging_table_name` 与唯一索引 `uk_mdm_entity_staging_table_name`；`V4` 迁移脚本与 `ModelingService` 强制所有实体 `soft_delete = TRUE`、`audit_log = TRUE`，治理合规不变量不可关闭；`V5` 迁移脚本统一规范存量动态物理表族及导入批次表名引用）、`mdm_attribute`、`mdm_derived_hierarchy`、`mdm_derived_hierarchy_level`、`mdm_collection`、`mdm_collection_member`
+1. **静态元数据表（由 Flyway `V1__init_mdm_schema.sql` 至 `V8__subscription_distribution_full.sql` 托管）**：
+   - **建模域**：`mdm_model`、`mdm_entity`（含自动派生的 `staging_table_name` 与唯一索引 `uk_mdm_entity_staging_table_name`；`V4` 迁移脚本与 `ModelingService` 强制所有实体 `soft_delete = TRUE`、`audit_log = TRUE`，治理合规不变量不可关闭；`V5` 迁移脚本统一规范存量动态物理表族及导入批次表名引用）、`mdm_attribute`（`V6` 扩展 `security_level`、`encrypted`、`mask_rule`）、`mdm_derived_hierarchy`、`mdm_derived_hierarchy_level`、`mdm_collection`、`mdm_collection_member`
    - **版本域**：`mdm_model_version`（含 `validation_status`、`allow_commit`、`last_validated_at`、`last_validation_summary`）、`mdm_version_flag`
    - **规则域**：`mdm_business_rule`、`mdm_rule_set_version`、`mdm_validation_job`（持久化全模型/单实体/勾选成员全量校验报告与多维汇总）
-   - **集成域**：`mdm_import_batch`（扩展 `version_id`、`version_name`、`import_method` 归一化为 `EXCEL`/`API`/`STAGING` 并默认 `EXCEL`、`staging_table_name`、`warning_count`、`skipped_count`、`merged_count`、`create_count`、`update_count`、`delete_count`、`merged_at`；批次状态新增 `AWAITING_DATA`）、`mdm_staging_row`（扩展 `import_type`、`cleaned_payload`、`auto_fill_changes`、`resolved_action`、`diff_preview`、`warning_messages`、`manual_skipped`）、`mdm_subscription_view`（规划 `V6` 扩展 `object_type`、`view_format`、`target_key`、`filter_conditions (JSONB)`、`enable_db_view`、`db_view_schema`、`db_view_sql`、`enable_api`）、`mdm_push_target`（规划 `V6` 扩展 `trigger_mode`、`topic_or_route`、`enabled`、`auth_config (JSONB)`）、`mdm_api_client`（规划 `V6` 扩展 `ip_whitelist (JSONB)`、`rate_limit_qps`、`updated_at`）；规划 `V6` 新增 `mdm_outbox_event`（Transactional Outbox 事务发件箱）、`mdm_push_log`（MQ/Webhook/API 分发审计日志）及 PostgreSQL 独立只读视图 Schema `mdm_sub`
+   - **集成域**：`mdm_import_batch`（扩展 `version_id`、`version_name`、`import_method`、`staging_table_name`、`warning_count`、`skipped_count`、`merged_count`、`create_count`、`update_count`、`delete_count`、`merged_at`；批次状态含 `AWAITING_DATA`）、`mdm_staging_row`（扩展 `import_type`、`cleaned_payload`、`auto_fill_changes`、`resolved_action`、`diff_preview`、`warning_messages`、`manual_skipped`）、`mdm_subscription_view`（`V8` 扩展 `description`、`version_bind_mode`、`version_id`、`object_type`、`hierarchy_id`、`collection_code`、`format`、`filter_logic`、`filter_conditions (JSONB)`、`protocols (JSONB)`、`mq_config (JSONB)`、`db_view_config (JSONB)`、`created_by`）、`mdm_subscription_api_key`（`V6`/`V7`/`V8` 含 `key_prefix`、SHA-256 `key_hash`、`allowed_views (JSONB)`、`consumer_system`、`bound_subscription_ids (JSONB)`、`rate_limit_qps`、`description`）、`mdm_sub_api_audit_log`（`V8` 新增：Web API / 沙箱实时调用审计日志）、`mdm_mq_connector`（`V8` 新增：Apache Kafka 连接器管理与 AES-256-GCM 密文凭证 `secret_encrypted`）、`mdm_sub_outbox`（`V8` 新增：CloudEvents 1.0 MQ 投递日志与死信重试）、`mdm_push_target`（兼容保留），以及 PostgreSQL 独立只读视图 Schema `mdm_sub`
    - **安全域**：`sys_org`、`sys_role`、`sys_user`、`sys_audit_log`
 
 2. **动态物理表族（由 `DynamicDdlService` 在创建/同步实体或新增属性时自动执行 DDL）**：
@@ -108,36 +108,36 @@ mdm-backend/
 
 ---
 
-## 6. 主数据订阅与分发架构设计 (`mdm-integration`，规划 `V6`)
+## 6. 主数据订阅与分发架构设计 (`mdm-integration`，已落地 `V8`)
 
-采用 **“统一订阅定义层 + 多协议分发适配器”** 架构，将“暴露什么数据（What）”与“通过什么协议交付（How）”解耦，避免在 DB View、Web API、MQ 三种协议中重复维护版本解析、过滤与脱敏逻辑。
+采用 **“统一订阅定义层 + 多协议分发适配器”** 架构，由 `SubscriptionQueryService`、`SubscriptionDbViewService`、`SubscriptionMqService` 与 `SubscriptionService` 协同实现，并通过 `mdm-version` 发布的 `VersionLifecycleEvent`（`VERSION_COMMITTED` / `FLAG_CHANGED`）实现跨模块事件解耦。
 
-### 6.1 统一订阅定义层（多对象 + 7 种视图格式）
+### 6.1 统一订阅定义层（五步级联 + 7 种 MDS 格式）
 
-订阅视图（`mdm_subscription_view`）统一绑定 `model_key`、`version_flag`（如 `Current`）、`object_type`、`target_key`、`view_format`、字段裁剪（`fields`）、敏感脱敏（`masked_fields`）与结构化行级过滤（`filter_conditions`），由 `SubscriptionSqlBuilder` 统一生成参数化安全 SQL（所有标识符经 `IdentifierValidator.requireSafeIdentifier` 校验）：
+订阅服务（`mdm_subscription_view`）通过五步级联绑定 `model_key`、`version_bind_mode`（`FLAG` / `VERSION`）、`object_type`（`ENTITY` / `HIERARCHY` / `COLLECTION`）、数据源（`entity_key` / `hierarchy_id` / `collection_code`）、`format`、字段裁剪（`fields`）、敏感脱敏（`masked_fields`）与结构化 `AND/OR` 行级过滤（`filter_conditions`），所有动态 SQL 标识符均经 `IdentifierValidator.requireSafeIdentifier` 校验：
 
-| 订阅对象 (`object_type`) | 视图格式 (`view_format`) | 输出语义与 SQL 构建方式 |
+| 订阅对象 (`object_type`) | 视图格式 (`format`) | 输出语义与查询/视图构建方式 |
 | :--- | :--- | :--- |
-| **实体 (`ENTITY`)** | `LEAF`（叶成员） | 查询动态主表 `mdm_{model}_{entity}` 中 `is_deleted = FALSE` 的最新成员，每个 `code` 仅 1 行 |
-| **实体 (`ENTITY`)** | `LEAF_HISTORY`（叶成员历史记录） | 查询 `mdm_{model}_{entity}_tr` 事务表，输出每次 `CREATE`/`UPDATE`/`SOFT_DELETE`/`RESTORE` 变更流水与字段 Diff |
-| **实体 (`ENTITY`)** | `LEAF_SCD2`（叶成员 SCD 类型 2） | 基于 `mdm_{model}_{entity}_tr`（无历史时回退主表），通过 PostgreSQL 窗口函数 `LEAD(created_at) OVER (PARTITION BY member_code ORDER BY id)` 生成 `valid_from`、`valid_to`、`is_current` 拉链有效期区间 |
-| **派生层级 (`HIERARCHY`)** | `DERIVED_LEVELS`（派生级别） | 按 `mdm_derived_hierarchy_level` 从顶到底动态 `LEFT JOIN` 各级实体表，横向展平输出 `level1_code, level1_name, ..., levelN_code, levelN_name` 宽表 |
-| **派生层级 (`HIERARCHY`)** | `DERIVED_PARENT_CHILD`（派生的父子） | 遍历派生层级相邻两级生成 `UNION ALL` 邻接表，纵向输出 `parent_code, parent_name, child_code, child_name, level_no` |
+| **实体 (`ENTITY`)** | `LEAF_CURRENT`（叶成员当前快照） | 查询动态主表 `mdm_{model}_{entity}` 中 `is_deleted = FALSE` 的最新成员，执行结构化条件过滤、字段裁剪与 `MaskingUtil` 脱敏 |
+| **实体 (`ENTITY`)** | `LEAF_HISTORY`（叶成员历史记录） | 聚合动态主表与 `mdm_{model}_{entity}_tr` 事务表，输出 `CREATE`/`UPDATE`/`SOFT_DELETE`/`RESTORE` 变更流水与字段 Diff |
+| **实体 (`ENTITY`)** | `LEAF_SCD2`（叶成员 SCD 类型 2） | 基于 `mdm_{model}_{entity}_tr` 逆向还原历史快照并切分 `ScdVersion`、`ValidFrom`、`ValidTo`、`IsCurrent` 拉链有效期区间 |
+| **派生层级 (`HIERARCHY`)** | `DERIVED_LEVELS`（派生级别宽表） | 按 `mdm_derived_hierarchy_level` 从底到顶动态 `LEFT JOIN` 各级实体表，横向展平输出 `L1_Code, L1_Name, ..., Ln_Code, Ln_Name` 宽表 |
+| **派生层级 (`HIERARCHY`)** | `DERIVED_PARENT_CHILD`（派生的父子） | 遍历派生层级相邻两级生成 `UNION ALL` 邻接表，纵向输出 `ParentCode, ParentName, ChildCode, ChildName, LevelNo, ChildEntity` |
 | **集合 (`COLLECTION`)** | `COLLECTION_ATTRS`（集合属性） | 查询 `mdm_collection` 元数据，每个集合输出 1 行基础属性 |
-| **集合 (`COLLECTION`)** | `COLLECTION_MEMBERS`（集合成员明细） | 关联 `mdm_collection` 与 `mdm_collection_member`，输出 `parent_code, parent_name, child_code, child_name, child_type, weight, sort_order` |
+| **集合 (`COLLECTION`)** | `COLLECTION_MEMBERS`（集合成员明细） | 关联 `mdm_collection` 与 `mdm_collection_member`，输出 `ParentCode, ParentName, ChildCode, ChildName, ChildType, Weight, SortOrder` |
 
 ### 6.2 三大分发协议落地方案
 
-1. **DB View（面向 ETL / BI）— `DbViewManager`**：
-   - 在当前 PostgreSQL 实例中新建独立只读 Schema `mdm_sub`，保存/启用订阅视图且 `enable_db_view = TRUE` 时自动执行 `CREATE OR REPLACE VIEW mdm_sub.<view_code> AS <sql>`，禁用或删除时执行 `DROP VIEW IF EXISTS mdm_sub.<view_code>`。
-   - **无感切版**：视图 SQL 内动态关联 `mdm_version_flag` 解析 `version_id`（不硬编码版本 ID），版本管理切换 `Current` 旗标时无需重建视图，下游 ETL 零感知切版。
-   - **依赖保护**：`ModelingService.deleteModel` / `deleteEntity` 删除前检查订阅视图引用，防止破坏下游视图。
-2. **Web API（面向实时业务系统，参考 `misc/DBAPI.md`）— `ApiClientService`**：
-   - 补齐 `mdm_api_client` 客户端管理与授权能力，通过 `POST /api/v1/integration/open/token` 使用 `clientId + clientSecret` 换取 Bearer Token（存 Redis，按 `token_ttl_seconds` 过期）。
-   - 开放查询接口 `GET /api/v1/integration/open/views/{viewCode}` 校验 Bearer Token、`allowed_view_codes` 权限与 IP 白名单，支持分页（`page`/`pageSize`）、按 `code` 精准查询以及基于 `sinceRevisionId` / `sinceUpdatedAt` 的增量水位线拉取（`includeDeleted=true` 时返回软删除墓碑记录），调用记录异步写入 `mdm_push_log`（`protocol = 'API'`）。
-3. **MQ / Webhook（面向准实时事件驱动）— `OutboxEventService` + `DistributionPublisher` SPI**：
-   - **Transactional Outbox**：成员在浏览器变更（`ExplorerService`）、暂存批次合并（`IntegrationService.mergeBatchToMaster`）或版本旗标切换（`VersionService.assignFlag`）时，在同一数据库事务内写入 `mdm_outbox_event`（含幂等 `event_id`、`event_type`、`revision_id`、`changed_fields` 与脱敏 `payload`）。
-   - **SPI 抽象与调度**：定义 `DistributionPublisher` SPI，默认提供 `RedisStreamMqPublisher`（写入 Redis Stream `mdm:dist:<topic>`，本地零新增中间件，后续可无缝扩展 Kafka / RabbitMQ 实现）与 `WebhookHttpPublisher`（HTTP POST 投递）。后台 `OutboxDispatcherJob` 定时投递并写入 `mdm_push_log`，失败按指数退避重试（最多 5 次进入 `DEAD` 状态），支持管理端手动重试/重放。
+1. **DB View（面向 ETL / BI）— `SubscriptionDbViewService`**：
+   - 鉴于主数据对强实时性的要求，**统一采用 PostgreSQL 独立只读 Schema `mdm_sub` 下的实时普通视图（`CREATE OR REPLACE VIEW`），不引入物化视图**。
+   - 订阅保存/启用或手工触发重建时，在 `mdm_sub` 下真实执行 `DROP VIEW IF EXISTS` + `CREATE OR REPLACE VIEW`，并在检查 `pg_roles` 存在目标只读角色后自动执行 `GRANT USAGE` / `GRANT SELECT`（未预建角色则安全跳过并保留授权 SQL 供 DBA 执行）；禁用或删除订阅时自动 `DROP VIEW IF EXISTS`。
+   - 监听 `VersionLifecycleEvent`（`FLAG_CHANGED`），对配置 `autoRebuildOnFlagSwitch = true` 的订阅自动重建实时视图。
+2. **Web API + API Key 授权与调用审计 — `SubscriptionService` + `OpenSubscriptionController`**：
+   - API Key（`mdm_subscription_api_key`）仅在创建或重置时返回一次完整明文，落库仅保存 `key_prefix` 与不可逆 SHA-256 `key_hash`（`@JsonIgnore` 隐藏），支持与订阅服务双向绑定（`bound_subscription_ids` 与 `allowed_views` 同步）。
+   - 开放消费接口 `GET /api/v1/open/subscriptions/{viewCode}`（同时兼容旧路径 `/api/v1/integration/open/views/{viewCode}`），支持 `X-API-Key` 与 `X-Mdm-Api-Key` 请求头；严格校验订阅状态、Key 有效性及授权绑定，并将每次 `200`/`401`/`403` 请求（含沙箱测试）实时写入 `mdm_sub_api_audit_log`。
+3. **Apache Kafka MQ 主动推送 — `SubscriptionMqService` + `MqPublisherSpi`**：
+   - `mdm_mq_connector` 托管 MQ 连接器，本期**仅支持 Apache Kafka**（后端显式拒绝非 `KAFKA` 类型），认证密钥经 `CryptoService`（AES-256-GCM）加密存入 `secret_encrypted`（`@JsonIgnore`），界面仅回显 `secretMasked`；支持通过 `kafka-clients` `AdminClient.describeCluster()` 探测真实 Broker 握手与 SASL 认证。
+   - 采用 CloudEvents 1.0 JSON 信封经 `KafkaProducer`（支持 `NONE` / `SASL_PLAIN` / `SASL_SCRAM` / `ACCESS_KEY`）真实发送至目标 Topic 并写入 `mdm_sub_outbox`（Broker ACK 后记为 `DELIVERED`，连接/认证/发送失败记为 `DEAD` 并保存 `error_message`），支持实时变更推送、监听 `VersionLifecycleEvent`（`VERSION_COMMITTED`）自动封版推送、手工全量补推及死信（`DEAD`）一键重投。
 
 ---
 
@@ -199,17 +199,28 @@ mdm-backend/
 | `POST` | `/api/v1/integration/batches/{batchId}/merge` | 将批次中通过校验的暂存记录按 `ImportType`（0/1/2/3）合并入主表（支持 `includeWarnings` 策略） |
 | `DELETE` | `/api/v1/integration/batches/{batchId}` | 删除暂存批次及明细行（不影响已合并入主表的数据） |
 | `GET` | `/api/v1/integration/staging-ddl` | 生成目标实体的 `stg_*` 暂存表建表 DDL（系统已自动预创建，供结构参考）与带 `batchNo` 的 `INSERT` 模板 SQL |
-| `GET` | `/api/v1/integration/subscription-views` | 查询订阅视图列表（支持 `modelKey`、`objectType` 过滤） |
-| `POST` | `/api/v1/integration/subscription-views` | 创建或更新订阅视图配置（规划 `V6`：支持 7 种格式，并同步维护 PostgreSQL `mdm_sub.<view_code>` 真实视图） |
-| `DELETE` | `/api/v1/integration/subscription-views/{viewId}` | 删除订阅视图并同步清理 `mdm_sub.<view_code>`（规划 `V6`） |
-| `GET` | `/api/v1/integration/subscription-views/{viewId}/preview` | 管理端预览订阅视图数据与生成的 `CREATE VIEW` DDL / 调用示例（规划 `V6`） |
-| `POST` | `/api/v1/integration/open/token` | 下游 API 客户端使用 `clientId + clientSecret` 换取 Bearer Token（规划 `V6`） |
-| `GET` | `/api/v1/integration/open/views/{viewCode}` | 下游消费订阅视图接口（自动解析 `VersionFlag`、执行行过滤与敏感列脱敏；规划 `V6` 增加 Bearer Token 鉴权、分页与 `sinceRevisionId`/`sinceUpdatedAt` 增量拉取） |
-| `GET/POST/DELETE` | `/api/v1/integration/api-clients` | API 客户端管理、密钥重置与视图授权配置（规划 `V6`） |
-| `GET/POST/DELETE` | `/api/v1/integration/push-targets` | 下游推送目标（MQ / Webhook）查询与 CRUD 配置（规划 `V6` 扩展 CRUD） |
-| `POST` | `/api/v1/integration/push-targets/{targetId}/trigger` | 手动触发一次下游数据推送并更新推送统计 |
-| `GET` | `/api/v1/integration/delivery-logs` | 查询分发审计日志（`mdm_push_log`）与 Outbox 事件队列状态（规划 `V6`） |
-| `POST` | `/api/v1/integration/outbox/{eventId}/retry` | 对失败/死信的 Outbox 分发事件执行手动重试（规划 `V6`） |
+| `GET` | `/api/v1/integration/subscription-views` | 查询订阅服务列表（支持 `modelKey` 过滤） |
+| `POST` | `/api/v1/integration/subscription-views` | 创建订阅服务（支持五步级联 7 种格式、API Key 绑定、Kafka MQ 与 `mdm_sub` 实时视图自动构建） |
+| `PUT` | `/api/v1/integration/subscription-views/{id}` | 更新订阅服务配置并同步 API Key 授权与 `mdm_sub` 实时视图 |
+| `PATCH` | `/api/v1/integration/subscription-views/{id}/status` | 启用/停用订阅服务（停用时同步清理 DB View） |
+| `DELETE` | `/api/v1/integration/subscription-views/{id}` | 删除订阅服务、解除 API Key 绑定并清理 `mdm_sub` 视图 |
+| `GET` | `/api/v1/integration/subscription-views/{id}/preview` | 管理端实时预览 7 种 MDS 格式样本数据（分页与关键字筛选） |
+| `GET` | `/api/v1/integration/subscription-views/{id}/audit-logs` | 查询该订阅服务的 Web API / 沙箱调用审计日志（`mdm_sub_api_audit_log`） |
+| `POST` | `/api/v1/integration/subscription-views/{id}/sandbox-test` | 发起真实 Web API 鉴权沙箱测试并实时写入审计日志 |
+| `GET` | `/api/v1/integration/subscription-views/{id}/db-view/ddl` | 获取 PostgreSQL `mdm_sub` 实时视图 `CREATE OR REPLACE VIEW` DDL、`GRANT` 与 ETL 查询示例 |
+| `POST` | `/api/v1/integration/subscription-views/{id}/db-view/rebuild` | 立即在 PostgreSQL `mdm_sub` 中重建该订阅的实时普通视图 |
+| `GET/POST/PUT/DELETE` | `/api/v1/integration/api-keys` | API Key 凭证管理（树形绑定订阅服务、SHA-256 哈希落库、一次性明文返回） |
+| `PATCH` | `/api/v1/integration/api-keys/{id}/status` | 启用/吊销 API Key |
+| `POST` | `/api/v1/integration/api-keys/{id}/reset` | 重置 API Key 密钥并返回一次新明文 |
+| `GET/POST/PUT/DELETE` | `/api/v1/integration/mq-connectors` | Apache Kafka MQ 连接器 CRUD（拒绝非 Kafka 类型，密钥 AES-256-GCM 加密） |
+| `PATCH` | `/api/v1/integration/mq-connectors/{id}/status` | 启用/停用 MQ 连接器 |
+| `POST` | `/api/v1/integration/mq-connectors/{id}/test` | 通过 Kafka `AdminClient` 探测 Broker 连通性与 SASL 认证并更新检测状态 |
+| `GET` | `/api/v1/integration/subscription-views/{id}/mq-logs` | 查询订阅服务的 CloudEvents 1.0 Outbox 投递日志（`mdm_sub_outbox`） |
+| `POST` | `/api/v1/integration/subscription-views/{id}/mq-publish` | 真实发送 CloudEvents 1.0 消息至 Kafka Topic 并记录投递日志（成功为 `DELIVERED`，失败为 `DEAD`） |
+| `POST` | `/api/v1/integration/mq-logs/{logId}/retry` | 对失败/死信（`DEAD`）MQ 投递日志执行一键重投 |
+| `GET` | `/api/v1/open/subscriptions/{viewCode}` | 下游开放消费接口（`X-API-Key` / `X-Mdm-Api-Key` 鉴权、分页、脱敏并实时记录审计日志；兼容 `/api/v1/integration/open/views/{viewCode}`） |
+| `GET/POST` | `/api/v1/integration/push-targets` | 兼容保留：下游推送目标查询与配置 |
+| `POST` | `/api/v1/integration/push-targets/{targetId}/trigger` | 兼容保留：手动触发一次下游数据推送 |
 
 ### 7.5 数据版本与旗标管理 (`/api/v1/versions`)
 | 方法 | 路径 | 功能说明 |
@@ -245,7 +256,7 @@ mdm-backend/
    - 自动读取 `../mdm-prototype/src/data/productData.json` 导入 60 条产品明细及全部域字典记录。
    - 派生层级 `dh_prd_cat`（`ProductCategory -> ProductSubCategory -> Product`）与集合 `col_country_asian`。
    - 预置业务规则：`BR-PRD-001`（产成品安全库存与零售价必填）、`BR-PRD-002`（重订购点不得高于安全库存）、`BR-PRD-006`（产品编码自动去空格转大写）。
-   - 预置订阅视图：`vw_mdm_prd_erp_active`（绑定 `Current` 旗标，对 `StandardCost` 启用金额脱敏）。
+   - 预置订阅服务与 Kafka 连接器：`mq-kafka-prod`（Apache Kafka 默认连接器）、`sub-1`（`vw_mdm_prd_erp_active`，`LEAF_CURRENT` 多协议启用 Web API + Kafka MQ + DB View，对 `StandardCost` 脱敏）、`sub-2`（`vw_mdm_prd_scd2_dw`，`LEAF_SCD2` 拉链历史）、`sub-3`（`vw_mdm_prd_hierarchy_levels`，`DERIVED_LEVELS` 派生层级宽表），并在 PostgreSQL `mdm_sub` 自动创建对应实时普通视图。
 2. **Accounts 模型（`acc-v1` / `VERSION_1`，旗标 `Current`）**：
    - 主实体 `ChartOfAccounts`（物理表 `mdm_fin_coa`）及 9 个财务科目域实体（`Class`、`SubClass`、`Group`、`LineItem`、`LineItemDetail`、`AccountType`、`DebitCredit`、`Operator`、`ChartOfAccountsType`）。
    - 自动读取 `../mdm-prototype/src/data/accountsData.json` 导入 80 条会计科目及全部域字典记录。

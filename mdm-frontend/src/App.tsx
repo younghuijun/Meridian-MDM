@@ -656,6 +656,8 @@ export default function App() {
                     models={models}
                     modelKey={activeModelKey}
                     versions={versions}
+                    flags={flags}
+                    collections={collections}
                     currentVersion={currentVersion}
                     batches={batches}
                     onUpdateBatches={setBatches}

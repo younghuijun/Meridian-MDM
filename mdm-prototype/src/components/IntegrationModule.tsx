@@ -576,7 +576,7 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
                   <Text type="secondary" className="text-xs">
                     {normalizedSubscriptions.length} 个订阅 · {normalizedSubscriptions.filter((subscription) => subscription.status === 'Active').length} 个运行中
                   </Text>
-                  <Tooltip title="当前支持 Web API 和 MQ；数据库只读视图暂未提供。">
+                  <Tooltip title="支持 Web API（API Key 授权拉取）、Kafka MQ（事件推送）与 DB View（mdm_sub 实时只读视图）。">
                     <Text type="secondary" className="cursor-help text-xs">分发方式说明</Text>
                   </Tooltip>
                 </div>
@@ -783,6 +783,9 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
                             ).length;
                             const hasMq = Boolean(r.mqConfig?.enabled || r.protocols?.includes('MQ'));
                             const mqConn = mqConnectors.find((c) => c.id === r.mqConfig?.connectorId);
+                            const hasDbView = Boolean(
+                              r.dbViewConfig?.enabled || r.protocols?.includes('DB_VIEW')
+                            );
                             return (
                               <div className="leading-tight">
                                 <div className="flex flex-wrap items-center gap-x-2 text-xs">
@@ -792,6 +795,13 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
                                       title={`MQ 推送：${mqConn?.name || '默认集群'} · Topic: ${r.mqConfig?.topic || `mdm.sub.${r.viewCode}`}`}
                                     >
                                       <span className="cursor-help text-gray-600">MQ</span>
+                                    </Tooltip>
+                                  )}
+                                  {hasDbView && (
+                                    <Tooltip
+                                      title={`实时只读视图：${r.dbViewConfig?.schemaName || 'mdm_sub'}.${r.dbViewConfig?.viewName || `vw_${r.viewCode}`}`}
+                                    >
+                                      <span className="cursor-help text-teal-700">DB View</span>
                                     </Tooltip>
                                   )}
                                   {activeBoundCount > 0 ? (

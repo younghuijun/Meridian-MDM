@@ -1221,3 +1221,97 @@ export function simulateMqPublish(
   };
 }
 
+export const DB_READONLY_ROLES: { value: string; label: string; desc: string }[] = [
+  { value: 'etl_dw_reader', label: 'etl_dw_reader', desc: '企业数仓 ODS/DIM 抽取只读账号' },
+  { value: 'bi_readonly', label: 'bi_readonly', desc: 'BI 经营分析平台只读账号' },
+  { value: 'fin_report_ro', label: 'fin_report_ro', desc: '集团财务合并报表只读账号' },
+  { value: 'erp_sync_ro', label: 'erp_sync_ro', desc: 'ERP / WMS 数据同步只读账号' },
+];
+
+export interface GeneratedDbViewSql {
+  fullViewName: string;
+  ddlSql: string;
+  grantSql: string;
+  sampleQuerySql: string;
+}
+
+export function generateDbViewDdl(
+  sub: SubscriptionView,
+  ctx: SubscriptionQueryContext
+): GeneratedDbViewSql {
+  const norm = normalizeSubscription(sub);
+  const cfg = norm.dbViewConfig;
+  const schemaName = (cfg?.schemaName || 'mdm_sub').trim() || 'mdm_sub';
+  const viewName = (cfg?.viewName || `vw_${norm.viewCode}`).trim() || `vw_${norm.viewCode}`;
+  const fullViewName = `${schemaName}.${viewName}`;
+  const result = executeSubscriptionQuery(norm, ctx);
+  const resolvedVersionName = result.resolvedVersion?.name || 'VERSION_1';
+  const model = ctx.models[norm.modelKey];
+  const entity = model?.entities.find((e) => e.key === norm.entityKey) || model?.entities[0];
+  const baseTable = entity?.tableName || `mdm_${norm.modelKey.toLowerCase()}_member`;
+  const maskedSet = new Set(norm.maskedFields || []);
+
+  const selectCols =
+    result.columns.length > 0
+      ? result.columns.map((c) =>
+          maskedSet.has(c.key)
+            ? `  mdm_mask_value(t."${c.key}") AS "${c.key}"`
+            : `  t."${c.key}"`
+        )
+      : ['  t."Code"', '  t."Name"'];
+
+  let fromClause = `FROM public.${baseTable} t`;
+  const whereParts: string[] = [
+    `t.version_id = '${result.resolvedVersion?.id || 'prd-v1'}' -- ${result.resolvedBindLabel} (${resolvedVersionName})`,
+  ];
+
+  if (norm.objectType === 'ENTITY') {
+    if (norm.format === 'LEAF_CURRENT') {
+      whereParts.push('t.is_deleted = FALSE');
+    } else if (norm.format === 'LEAF_HISTORY') {
+      fromClause = `FROM public.${baseTable}_tr t`;
+    } else if (norm.format === 'LEAF_SCD2') {
+      fromClause = `FROM public.${baseTable}_scd2 t`;
+    }
+  } else if (norm.objectType === 'HIERARCHY') {
+    fromClause =
+      norm.format === 'DERIVED_LEVELS'
+        ? `FROM public.mdm_dh_levels_${(norm.hierarchyId || 'default').toLowerCase()} t`
+        : `FROM public.mdm_dh_edges_${(norm.hierarchyId || 'default').toLowerCase()} t`;
+  } else if (norm.objectType === 'COLLECTION') {
+    fromClause =
+      norm.format === 'COLLECTION_ATTRS'
+        ? 'FROM public.mdm_collection t'
+        : 'FROM public.mdm_collection_member t';
+    if (norm.collectionCode && norm.collectionCode !== 'ALL') {
+      whereParts.push(`t.collection_code = '${norm.collectionCode}'`);
+    }
+  }
+
+  if (norm.rowFilter && norm.rowFilter.trim()) {
+    whereParts.push(`/* 订阅行过滤 */ (${norm.rowFilter.trim()})`);
+  }
+
+  const ddlSql = [
+    `-- 订阅服务: ${norm.name} (${norm.viewCode})`,
+    `-- 数据格式: ${result.formatMeta.cnName} (${result.formatMeta.enName}) | 版本基准: ${result.resolvedBindLabel}`,
+    `-- 实时普通视图：查询时直接读取主数据表，保证强实时性`,
+    `CREATE OR REPLACE VIEW ${fullViewName} AS`,
+    `SELECT`,
+    selectCols.join(',\n'),
+    fromClause,
+    `WHERE ${whereParts.join('\n  AND ')};`,
+  ].join('\n');
+
+  const roles = cfg?.grantedDbRoles && cfg.grantedDbRoles.length > 0 ? cfg.grantedDbRoles : ['etl_dw_reader'];
+  const grantSql = [
+    `GRANT USAGE ON SCHEMA ${schemaName} TO ${roles.join(', ')};`,
+    `GRANT SELECT ON ${fullViewName} TO ${roles.join(', ')};`,
+  ].join('\n');
+
+  const sampleCols = result.columns.slice(0, 6).map((c) => `"${c.key}"`).join(', ') || '*';
+  const sampleQuerySql = `SELECT ${sampleCols}\nFROM ${fullViewName}\nLIMIT 100;`;
+
+  return { fullViewName, ddlSql, grantSql, sampleQuerySql };
+}
+

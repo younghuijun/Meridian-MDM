@@ -31,6 +31,8 @@ import com.enterprise.mdm.rule.service.ValidationJobService;
 import com.enterprise.mdm.system.service.SystemService;
 import com.enterprise.mdm.version.entity.MdmModelVersion;
 import com.enterprise.mdm.version.service.VersionService;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -38,6 +40,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
 
 import java.math.BigDecimal;
 import java.util.*;
@@ -76,6 +79,9 @@ class MdmEndToEndIntegrationTest {
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    private ObjectMapper objectMapper;
 
     @Autowired
     private MockMvc mockMvc;
@@ -935,6 +941,132 @@ class MdmEndToEndIntegrationTest {
             }
             jdbcTemplate.update("DELETE FROM mdm_business_rule WHERE id = 'BR-SEC-IDCARD-UNIQ'");
             safeDeleteModel("SecurityTestModel");
+        }
+    }
+
+    @Test
+    void testFullSubscriptionDistributionLifecycle() throws Exception {
+        String subId = null;
+        String apiKeyId = null;
+        String connId = null;
+        try {
+            // 1. 创建 Apache Kafka 连接器，校验 AES-GCM 密文落库并拒绝非 Kafka 类型
+            String badConnBody = "{\"name\":\"TestRMQ\",\"brokerType\":\"RABBITMQ\",\"endpoints\":\"amqp://localhost:5672\"}";
+            mockMvc.perform(post("/api/v1/integration/mq-connectors")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(badConnBody))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value(400));
+
+            String kafkaBody = "{\"name\":\"E2E Kafka Bus\",\"brokerType\":\"KAFKA\",\"endpoints\":\"127.0.0.1:19092\",\"authType\":\"SASL_PLAIN\",\"username\":\"mdm_e2e\",\"secret\":\"kafka-secret-9999\",\"status\":\"Active\"}";
+            MvcResult connRes = mockMvc.perform(post("/api/v1/integration/mq-connectors")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(kafkaBody))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.brokerType").value("KAFKA"))
+                    .andExpect(jsonPath("$.data.secretMasked").exists())
+                    .andReturn();
+            connId = objectMapper.readTree(connRes.getResponse().getContentAsString()).at("/data/id").asText();
+            String storedCipher = jdbcTemplate.queryForObject(
+                    "SELECT secret_encrypted FROM mdm_mq_connector WHERE id = ?", String.class, connId);
+            assertTrue(storedCipher.startsWith("ENC:v1:"), "MQ connector secret must be AES-GCM encrypted");
+
+            // 2. 创建启用 Web API + Kafka MQ + DB View 的实体订阅服务
+            String subBody = "{" +
+                    "\"name\":\"E2E 物料三协议订阅\"," +
+                    "\"viewCode\":\"vw_e2e_sub_full\"," +
+                    "\"modelKey\":\"Product\"," +
+                    "\"entityKey\":\"Product\"," +
+                    "\"versionBindMode\":\"FLAG\"," +
+                    "\"versionFlag\":\"Current\"," +
+                    "\"objectType\":\"ENTITY\"," +
+                    "\"format\":\"LEAF_CURRENT\"," +
+                    "\"fields\":[\"Code\",\"Name\",\"StandardCost\",\"MSRP\"]," +
+                    "\"maskedFields\":[\"StandardCost\"]," +
+                    "\"protocols\":[\"WEB_API\",\"MQ\",\"DB_VIEW\"]," +
+                    "\"mqConfig\":{\"connectorId\":\"" + connId + "\",\"topic\":\"mdm.e2e.product\",\"keyStrategy\":\"ENTITY_CODE\",\"triggers\":[\"MANUAL_REPLAY\"],\"maxRetries\":3}," +
+                    "\"dbViewConfig\":{\"schemaName\":\"mdm_sub\",\"viewName\":\"vw_e2e_sub_full\",\"grantedDbRoles\":[\"etl_dw_reader\"],\"autoRebuildOnFlagSwitch\":true}," +
+                    "\"status\":\"Active\"" +
+                    "}";
+            MvcResult subRes = mockMvc.perform(post("/api/v1/integration/subscription-views")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(subBody))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.viewCode").value("vw_e2e_sub_full"))
+                    .andReturn();
+            subId = objectMapper.readTree(subRes.getResponse().getContentAsString()).at("/data/id").asText();
+
+            // 3. 验证 PostgreSQL mdm_sub 实时普通视图已真实创建并可直接 SELECT
+            Long viewRowCnt = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM mdm_sub.vw_e2e_sub_full", Long.class);
+            assertNotNull(viewRowCnt);
+            assertTrue(viewRowCnt > 0, "Real-time DB View mdm_sub.vw_e2e_sub_full should return Product rows");
+
+            mockMvc.perform(get("/api/v1/integration/subscription-views/" + subId + "/db-view/ddl"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.fullViewName").value("mdm_sub.vw_e2e_sub_full"))
+                    .andExpect(jsonPath("$.data.ddlSql").value(org.hamcrest.Matchers.containsString("CREATE OR REPLACE VIEW mdm_sub.vw_e2e_sub_full")));
+
+            // 4. 创建 API Key 绑定该订阅，验证 Open API 200 / 401 与实时调用审计日志入账
+            String akBody = "{\"consumerName\":\"E2E-ERP\",\"consumerSystem\":\"SAP\",\"boundSubscriptionIds\":[\"" + subId + "\"],\"rateLimitQps\":150}";
+            MvcResult akRes = mockMvc.perform(post("/api/v1/integration/api-keys")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(akBody))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.plainKey").exists())
+                    .andReturn();
+            JsonNode akJson = objectMapper.readTree(akRes.getResponse().getContentAsString()).at("/data");
+            apiKeyId = akJson.at("/apiKey/id").asText();
+            String plainKey = akJson.at("/plainKey").asText();
+
+            // 缺少 Key -> 401
+            mockMvc.perform(get("/api/v1/open/subscriptions/vw_e2e_sub_full"))
+                    .andExpect(status().isUnauthorized());
+
+            // 有效 Key -> 200 且 StandardCost 脱敏
+            mockMvc.perform(get("/api/v1/open/subscriptions/vw_e2e_sub_full")
+                            .header("X-API-Key", plainKey)
+                            .param("page", "1")
+                            .param("pageSize", "5"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.records[0].StandardCost").value("****.**"));
+
+            // 审计日志应至少记录 2 条（401 + 200）
+            mockMvc.perform(get("/api/v1/integration/subscription-views/" + subId + "/audit-logs"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.length()").value(org.hamcrest.Matchers.greaterThanOrEqualTo(2)));
+
+            // 5. 触发一次真实 Kafka MQ 推送（测试环境 127.0.0.1:19092 不可达，应真实记录 DEAD 及失败原因）
+            mockMvc.perform(post("/api/v1/integration/subscription-views/" + subId + "/mq-publish")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"eventType\":\"MANUAL_REPLAY\"}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.status").value("DEAD"))
+                    .andExpect(jsonPath("$.data.errorMessage").exists())
+                    .andExpect(jsonPath("$.data.topic").value("mdm.e2e.product"))
+                    .andExpect(jsonPath("$.data.payloadJson.specversion").value("1.0"));
+
+            // 6. 验证预置的 SCD2 与派生层级宽表订阅预览正常返回
+            mockMvc.perform(get("/api/v1/integration/subscription-views/sub-2/preview"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.format").value("LEAF_SCD2"))
+                    .andExpect(jsonPath("$.data.records[0].ScdVersion").value(1));
+            mockMvc.perform(get("/api/v1/integration/subscription-views/sub-3/preview"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.format").value("DERIVED_LEVELS"))
+                    .andExpect(jsonPath("$.data.total").value(org.hamcrest.Matchers.greaterThan(0)));
+        } finally {
+            if (subId != null) {
+                try {
+                    mockMvc.perform(delete("/api/v1/integration/subscription-views/" + subId));
+                } catch (Exception ignored) {}
+                jdbcTemplate.update("DELETE FROM mdm_sub_outbox WHERE subscription_id = ?", subId);
+            }
+            if (apiKeyId != null) {
+                jdbcTemplate.update("DELETE FROM mdm_subscription_api_key WHERE id = ?", apiKeyId);
+            }
+            if (connId != null) {
+                jdbcTemplate.update("DELETE FROM mdm_mq_connector WHERE id = ?", connId);
+            }
         }
     }
 

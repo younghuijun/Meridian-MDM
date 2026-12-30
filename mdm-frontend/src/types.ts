@@ -366,19 +366,141 @@ export interface ImportBatch {
   mergedAt?: string;
 }
 
+export type SubscriptionObjectType = 'ENTITY' | 'HIERARCHY' | 'COLLECTION';
+
+export type SubscriptionFormat =
+  | 'LEAF_CURRENT'
+  | 'LEAF_HISTORY'
+  | 'LEAF_SCD2'
+  | 'DERIVED_LEVELS'
+  | 'DERIVED_PARENT_CHILD'
+  | 'COLLECTION_ATTRS'
+  | 'COLLECTION_MEMBERS';
+
+export type SubFilterOperator =
+  | 'eq'
+  | 'neq'
+  | 'contains'
+  | 'notContains'
+  | 'startsWith'
+  | 'gt'
+  | 'gte'
+  | 'lt'
+  | 'lte'
+  | 'isEmpty'
+  | 'isNotEmpty';
+
+export interface SubFilterCondition {
+  id: string;
+  field: string;
+  operator: SubFilterOperator;
+  value?: string;
+}
+
+export type MqBrokerType = 'KAFKA' | 'RABBITMQ' | 'ROCKETMQ';
+
+export type MqTriggerType = 'REALTIME_CHANGE' | 'VERSION_COMMIT' | 'MANUAL_REPLAY';
+
+export type MqKeyStrategy = 'ENTITY_CODE' | 'SUBSCRIPTION_CODE' | 'NONE';
+
+export interface MqConnector {
+  id: string;
+  name: string;
+  brokerType: MqBrokerType;
+  endpoints: string;
+  vhostOrNamespace?: string;
+  authType: 'NONE' | 'SASL_PLAIN' | 'SASL_SCRAM' | 'ACCESS_KEY';
+  username?: string;
+  secret?: string;
+  secretMasked?: string;
+  status: 'Active' | 'Disabled';
+  lastTestStatus?: 'OK' | 'FAIL';
+  lastTestAt?: string;
+  description?: string;
+  createdAt?: string;
+}
+
+export interface SubscriptionMqConfig {
+  enabled?: boolean;
+  connectorId: string;
+  topic: string;
+  routingKeyOrTag?: string;
+  triggers: MqTriggerType[];
+  keyStrategy: MqKeyStrategy;
+  maxRetries: number;
+}
+
+export interface SubscriptionDbViewConfig {
+  enabled?: boolean;
+  schemaName: string;
+  viewName: string;
+  autoRebuildOnFlagSwitch: boolean;
+  grantedDbRoles: string[];
+  lastBuiltAt?: string;
+  lastBuildStatus?: string;
+}
+
+export interface MqDeliveryLog {
+  id: string;
+  subscriptionId: string;
+  connectorId?: string;
+  connectorName: string;
+  brokerType: MqBrokerType;
+  topic: string;
+  eventId: string;
+  eventType: 'CREATED' | 'UPDATED' | 'DELETED' | 'VERSION_COMMIT' | 'MANUAL_REPLAY';
+  messageKey: string;
+  recordCount: number;
+  status: 'DELIVERED' | 'RETRYING' | 'DEAD';
+  retryCount: number;
+  latencyMs: number;
+  sentAt: string;
+  errorMessage?: string;
+  payloadJson?: Record<string, any>;
+}
+
+export interface ApiAuditLogItem {
+  id: string;
+  subscriptionId: string;
+  viewCode: string;
+  apiKeyId?: string;
+  callerName: string;
+  keyPrefix?: string;
+  httpStatus: number;
+  recordCount: number;
+  latencyMs: number;
+  clientIp?: string;
+  message?: string;
+  source: 'OPEN_API' | 'SANDBOX' | string;
+  calledAt: string;
+}
+
 export interface SubscriptionView {
   id: string;
   name: string;
   viewCode: string;
+  description?: string;
   modelKey: ModelKey;
-  entityKey: string;
-  versionFlag: string;
+  versionBindMode?: 'FLAG' | 'VERSION';
+  versionFlag?: string;
+  versionId?: string;
+  objectType?: SubscriptionObjectType;
+  entityKey?: string;
+  hierarchyId?: string;
+  collectionCode?: string;
+  format?: SubscriptionFormat;
   fields: string[];
-  rowFilter: string;
+  filterLogic?: 'AND' | 'OR';
+  filterConditions?: SubFilterCondition[];
+  rowFilter?: string;
   maskedFields: string[];
-  subscribers: string[];
-  status: 'Active' | 'Paused';
-  updatedAt: string;
+  protocols?: ('WEB_API' | 'MQ' | 'DB_VIEW')[];
+  mqConfig?: SubscriptionMqConfig;
+  dbViewConfig?: SubscriptionDbViewConfig;
+  subscribers?: string[];
+  status: 'Active' | 'Disabled' | 'Paused';
+  createdBy?: string;
+  updatedAt?: string;
 }
 
 export interface PushTarget {
@@ -400,9 +522,13 @@ export interface PushTarget {
 export interface SubscriptionApiKey {
   id: string;
   consumerName: string;
+  consumerSystem?: string;
   keyPrefix: string;
   allowedViews: string[];
-  status: 'ACTIVE' | 'REVOKED';
+  boundSubscriptionIds?: string[];
+  rateLimitQps?: number;
+  description?: string;
+  status: 'ACTIVE' | 'REVOKED' | 'Active' | 'Disabled';
   createdAt?: string;
   lastUsedAt?: string;
 }

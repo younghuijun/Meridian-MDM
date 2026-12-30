@@ -1,7 +1,10 @@
 import type {
+  ApiAuditLogItem,
   ImportBatch,
   ImportMethod,
   ImportType,
+  MqConnector,
+  MqDeliveryLog,
   PushTarget,
   StagingRow,
   SubscriptionApiKey,
@@ -127,10 +130,144 @@ export const integrationApi = {
   listSubscriptionViews(modelKey?: string): Promise<SubscriptionView[]> {
     return apiRequest(`/api/v1/integration/subscription-views${buildQueryString({ modelKey })}`);
   },
-  saveSubscriptionView(view: Partial<SubscriptionView>): Promise<SubscriptionView> {
+  saveSubscriptionView(
+    view: Partial<SubscriptionView> & { boundApiKeyIds?: string[] }
+  ): Promise<SubscriptionView> {
     return apiRequest('/api/v1/integration/subscription-views', {
       method: 'POST',
       body: JSON.stringify(view),
+    });
+  },
+  updateSubscriptionView(
+    id: string,
+    view: Partial<SubscriptionView> & { boundApiKeyIds?: string[] }
+  ): Promise<SubscriptionView> {
+    return apiRequest(`/api/v1/integration/subscription-views/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(view),
+    });
+  },
+  toggleSubscriptionStatus(id: string, status: string): Promise<SubscriptionView> {
+    return apiRequest(
+      `/api/v1/integration/subscription-views/${encodeURIComponent(id)}/status${buildQueryString({ status })}`,
+      { method: 'PATCH' }
+    );
+  },
+  deleteSubscriptionView(id: string): Promise<void> {
+    return apiRequest(`/api/v1/integration/subscription-views/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+  previewSubscription(
+    id: string,
+    params?: { page?: number; pageSize?: number; keyword?: string }
+  ): Promise<{
+    subscriptionId: string;
+    viewCode: string;
+    objectType: string;
+    format: string;
+    resolvedVersionId: string;
+    resolvedVersionName: string;
+    resolvedBindLabel: string;
+    columns: { key: string; title: string }[];
+    total: number;
+    page: number;
+    pageSize: number;
+    records: Record<string, any>[];
+  }> {
+    return apiRequest(
+      `/api/v1/integration/subscription-views/${encodeURIComponent(id)}/preview${buildQueryString(params)}`
+    );
+  },
+  listSubscriptionAuditLogs(id: string, limit = 50): Promise<ApiAuditLogItem[]> {
+    return apiRequest(
+      `/api/v1/integration/subscription-views/${encodeURIComponent(id)}/audit-logs${buildQueryString({ limit })}`
+    );
+  },
+  sandboxTestSubscription(
+    id: string,
+    body: { apiKey?: string; page?: number; pageSize?: number; keyword?: string }
+  ): Promise<{
+    httpStatus: number;
+    latencyMs: number;
+    message?: string;
+    payload?: any;
+    auditLog?: ApiAuditLogItem;
+  }> {
+    return apiRequest(`/api/v1/integration/subscription-views/${encodeURIComponent(id)}/sandbox-test`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+  getDbViewDdl(id: string): Promise<{
+    schemaName: string;
+    viewName: string;
+    fullViewName: string;
+    resolvedVersionId: string;
+    resolvedVersionName: string;
+    resolvedBindLabel: string;
+    ddlSql: string;
+    grantSql: string;
+    sampleQuerySql: string;
+    grantedDbRoles: string[];
+    lastBuiltAt?: string;
+    lastBuildStatus?: string;
+  }> {
+    return apiRequest(`/api/v1/integration/subscription-views/${encodeURIComponent(id)}/db-view/ddl`);
+  },
+  rebuildDbView(id: string): Promise<any> {
+    return apiRequest(`/api/v1/integration/subscription-views/${encodeURIComponent(id)}/db-view/rebuild`, {
+      method: 'POST',
+    });
+  },
+  listMqConnectors(): Promise<MqConnector[]> {
+    return apiRequest('/api/v1/integration/mq-connectors');
+  },
+  createMqConnector(connector: Partial<MqConnector>): Promise<MqConnector> {
+    return apiRequest('/api/v1/integration/mq-connectors', {
+      method: 'POST',
+      body: JSON.stringify(connector),
+    });
+  },
+  updateMqConnector(id: string, connector: Partial<MqConnector>): Promise<MqConnector> {
+    return apiRequest(`/api/v1/integration/mq-connectors/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(connector),
+    });
+  },
+  toggleMqConnectorStatus(id: string, status: string): Promise<MqConnector> {
+    return apiRequest(
+      `/api/v1/integration/mq-connectors/${encodeURIComponent(id)}/status${buildQueryString({ status })}`,
+      { method: 'PATCH' }
+    );
+  },
+  deleteMqConnector(id: string): Promise<void> {
+    return apiRequest(`/api/v1/integration/mq-connectors/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+  testMqConnector(id: string): Promise<{ ok: boolean; latencyMs: number; message: string; connector: MqConnector }> {
+    return apiRequest(`/api/v1/integration/mq-connectors/${encodeURIComponent(id)}/test`, {
+      method: 'POST',
+    });
+  },
+  listMqLogs(subscriptionId: string, limit = 50): Promise<MqDeliveryLog[]> {
+    return apiRequest(
+      `/api/v1/integration/subscription-views/${encodeURIComponent(subscriptionId)}/mq-logs${buildQueryString({ limit })}`
+    );
+  },
+  publishMqEvent(
+    subscriptionId: string,
+    body: { eventType: string; simulateFail?: boolean }
+  ): Promise<MqDeliveryLog> {
+    return apiRequest(`/api/v1/integration/subscription-views/${encodeURIComponent(subscriptionId)}/mq-publish`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+  retryMqLog(logId: string): Promise<MqDeliveryLog> {
+    return apiRequest(`/api/v1/integration/mq-logs/${encodeURIComponent(logId)}/retry`, {
+      method: 'POST',
     });
   },
   consumeView(
@@ -145,8 +282,8 @@ export const integrationApi = {
     records: Record<string, any>[];
   }> {
     const headers: Record<string, string> = {};
-    if (apiKey) headers['X-Mdm-Api-Key'] = apiKey;
-    return apiRequest(`/api/v1/integration/open/views/${encodeURIComponent(viewCode)}`, { headers });
+    if (apiKey) headers['X-API-Key'] = apiKey;
+    return apiRequest(`/api/v1/open/subscriptions/${encodeURIComponent(viewCode)}`, { headers });
   },
   listPushTargets(): Promise<PushTarget[]> {
     return apiRequest('/api/v1/integration/push-targets');
@@ -166,26 +303,50 @@ export const integrationApi = {
     return apiRequest<any[]>('/api/v1/integration/api-keys').then((list) =>
       (list || []).map((k) => ({
         ...k,
-        allowedViews:
-          typeof k.allowedViews === 'string'
-            ? (() => {
-                try {
-                  return JSON.parse(k.allowedViews);
-                } catch {
-                  return [];
-                }
-              })()
-            : k.allowedViews || [],
+        allowedViews: Array.isArray(k.allowedViews) ? k.allowedViews : [],
+        boundSubscriptionIds: Array.isArray(k.boundSubscriptionIds) ? k.boundSubscriptionIds : [],
       }))
     );
   },
   createApiKey(req: {
     consumerName: string;
-    allowedViews: string[];
-  }): Promise<SubscriptionApiKey & { plainKey: string }> {
+    consumerSystem?: string;
+    allowedViews?: string[];
+    boundSubscriptionIds?: string[];
+    rateLimitQps?: number;
+    description?: string;
+  }): Promise<{ apiKey: SubscriptionApiKey; plainKey: string }> {
     return apiRequest('/api/v1/integration/api-keys', {
       method: 'POST',
       body: JSON.stringify(req),
+    });
+  },
+  updateApiKey(
+    id: string,
+    req: {
+      consumerName?: string;
+      consumerSystem?: string;
+      allowedViews?: string[];
+      boundSubscriptionIds?: string[];
+      rateLimitQps?: number;
+      description?: string;
+      status?: string;
+    }
+  ): Promise<SubscriptionApiKey> {
+    return apiRequest(`/api/v1/integration/api-keys/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(req),
+    });
+  },
+  toggleApiKeyStatus(id: string, status: string): Promise<SubscriptionApiKey> {
+    return apiRequest(
+      `/api/v1/integration/api-keys/${encodeURIComponent(id)}/status${buildQueryString({ status })}`,
+      { method: 'PATCH' }
+    );
+  },
+  resetApiKey(id: string): Promise<{ apiKey: SubscriptionApiKey; plainKey: string }> {
+    return apiRequest(`/api/v1/integration/api-keys/${encodeURIComponent(id)}/reset`, {
+      method: 'POST',
     });
   },
   revokeApiKey(id: string): Promise<void> {

@@ -20,6 +20,7 @@ import {
   CloseCircleOutlined,
   CodeOutlined,
   CopyOutlined,
+  DatabaseOutlined,
   KeyOutlined,
   PlayCircleOutlined,
   ReloadOutlined,
@@ -34,6 +35,7 @@ import type {
 import {
   buildMqCloudEventEnvelope,
   executeSubscriptionQuery,
+  generateDbViewDdl,
   maskApiKeyDisplay,
   MQ_BROKER_META,
   normalizeSubscription,
@@ -225,7 +227,7 @@ function buildInitialMqLogs(
 interface SubscriptionPreviewDrawerProps {
   open: boolean;
   subscription: SubscriptionView | null;
-  defaultTab?: 'preview' | 'audit' | 'sandbox' | 'mq';
+  defaultTab?: 'preview' | 'audit' | 'sandbox' | 'mq' | 'dbview';
   apiKeys: SubscriptionApiKey[];
   mqConnectors?: MqConnector[];
   queryContext: SubscriptionQueryContext;
@@ -243,14 +245,19 @@ export const SubscriptionPreviewDrawer: React.FC<SubscriptionPreviewDrawerProps>
   onClose,
   onQuickBindApiKey,
 }) => {
-  const normalizeTab = (t?: 'preview' | 'audit' | 'sandbox' | 'mq'): 'audit' | 'sandbox' | 'mq' =>
-    t === 'sandbox' ? 'sandbox' : t === 'mq' ? 'mq' : 'audit';
+  const normalizeTab = (
+    t?: 'preview' | 'audit' | 'sandbox' | 'mq' | 'dbview'
+  ): 'audit' | 'sandbox' | 'mq' | 'dbview' =>
+    t === 'sandbox' ? 'sandbox' : t === 'mq' ? 'mq' : t === 'dbview' ? 'dbview' : 'audit';
 
-  const [activeTab, setActiveTab] = useState<'audit' | 'sandbox' | 'mq'>(normalizeTab(defaultTab));
+  const [activeTab, setActiveTab] = useState<'audit' | 'sandbox' | 'mq' | 'dbview'>(
+    normalizeTab(defaultTab)
+  );
   const [auditFilter, setAuditFilter] = useState<'ALL' | 'OK' | 'DENIED'>('ALL');
   const [auditLogs, setAuditLogs] = useState<ApiAuditLogItem[]>([]);
   const [mqLogs, setMqLogs] = useState<MqDeliveryLog[]>([]);
   const [inspectMqLog, setInspectMqLog] = useState<MqDeliveryLog | null>(null);
+  const [dbViewRebuiltAt, setDbViewRebuiltAt] = useState<string>('');
   const [selectedTestKey, setSelectedTestKey] = useState<string>('__NONE__');
   const [apiResponse, setApiResponse] = useState<SimulatedApiResponse | null>(null);
 
@@ -275,6 +282,13 @@ export const SubscriptionPreviewDrawer: React.FC<SubscriptionPreviewDrawerProps>
   );
 
   const hasMqEnabled = Boolean(normSub?.mqConfig?.enabled || normSub?.protocols?.includes('MQ'));
+  const hasDbViewEnabled = Boolean(
+    normSub?.dbViewConfig?.enabled || normSub?.protocols?.includes('DB_VIEW')
+  );
+  const dbViewSql = useMemo(
+    () => (normSub && hasDbViewEnabled ? generateDbViewDdl(normSub, queryContext) : null),
+    [normSub, hasDbViewEnabled, queryContext]
+  );
   const boundMqConnector = useMemo(
     () => mqConnectors.find((c) => c.id === normSub?.mqConfig?.connectorId),
     [mqConnectors, normSub?.mqConfig?.connectorId]
@@ -526,7 +540,7 @@ export const SubscriptionPreviewDrawer: React.FC<SubscriptionPreviewDrawerProps>
         <Tabs
           size="small"
           activeKey={activeTab}
-          onChange={(k) => setActiveTab(k as 'audit' | 'sandbox' | 'mq')}
+          onChange={(k) => setActiveTab(k as 'audit' | 'sandbox' | 'mq' | 'dbview')}
           items={[
             {
               key: 'audit',
@@ -858,6 +872,136 @@ export const SubscriptionPreviewDrawer: React.FC<SubscriptionPreviewDrawerProps>
                               },
                             ]}
                           />
+                        </div>
+                      ),
+                    },
+                  ]
+                : []
+            ),
+            ...(
+              hasDbViewEnabled && dbViewSql
+                ? [
+                    {
+                      key: 'dbview',
+                      label: (
+                        <Space size={4}>
+                          <DatabaseOutlined />
+                          <span>DB View DDL 与 ETL</span>
+                        </Space>
+                      ),
+                      children: (
+                        <div className="flex flex-col gap-3">
+                          <div className="flex items-center justify-between flex-wrap gap-2 bg-teal-50/60 border border-teal-100 rounded p-2.5">
+                            <Space size={8} wrap className="text-xs">
+                              <Tag color="cyan" className="m-0 font-mono">
+                                {dbViewSql.fullViewName}
+                              </Tag>
+                              <Tag color="blue" className="m-0">
+                                实时普通视图 (VIEW)
+                              </Tag>
+                              {normSub.dbViewConfig?.autoRebuildOnFlagSwitch && (
+                                <Tag color="success" className="m-0">
+                                  版本切标自动重建
+                                </Tag>
+                              )}
+                              <Text type="secondary" className="text-xs">
+                                授权角色：{(normSub.dbViewConfig?.grantedDbRoles || ['etl_dw_reader']).join(', ')}
+                              </Text>
+                              {dbViewRebuiltAt && (
+                                <Text type="secondary" className="text-xs">
+                                  上次模拟重建：{dbViewRebuiltAt}
+                                </Text>
+                              )}
+                            </Space>
+                            <Button
+                              size="small"
+                              type="primary"
+                              icon={<ReloadOutlined />}
+                              onClick={() => {
+                                const now = new Date().toISOString().slice(0, 19).replace('T', ' ');
+                                setDbViewRebuiltAt(now);
+                                message.success(
+                                  `已模拟重建实时视图 ${dbViewSql.fullViewName}（当前可查询 ${previewResult.total} 条记录，耗时 12 ms）`
+                                );
+                              }}
+                            >
+                              模拟重建视图
+                            </Button>
+                          </div>
+
+                          <div>
+                            <div className="flex items-center justify-between mb-1">
+                              <span className="text-xs font-medium text-gray-600">
+                                PostgreSQL 实时视图 DDL 与只读授权脚本
+                              </span>
+                              <Button
+                                size="small"
+                                type="link"
+                                className="p-0 h-auto text-xs"
+                                icon={<CopyOutlined />}
+                                onClick={() =>
+                                  handleCopyText(
+                                    `${dbViewSql.ddlSql}\n\n${dbViewSql.grantSql}`,
+                                    'DDL 与授权脚本'
+                                  )
+                                }
+                              >
+                                复制 DDL
+                              </Button>
+                            </div>
+                            <pre className="bg-slate-900 text-slate-100 p-3 rounded text-xs font-mono overflow-auto max-h-60 m-0">
+                              {`${dbViewSql.ddlSql}\n\n${dbViewSql.grantSql}`}
+                            </pre>
+                          </div>
+
+                          <div>
+                            <div className="flex items-center justify-between mb-1">
+                              <span className="text-xs font-medium text-gray-600">
+                                ETL 只读查询示例（DataX / Kettle / dbt）
+                              </span>
+                              <Button
+                                size="small"
+                                type="link"
+                                className="p-0 h-auto text-xs"
+                                icon={<CopyOutlined />}
+                                onClick={() =>
+                                  handleCopyText(dbViewSql.sampleQuerySql, '查询 SQL')
+                                }
+                              >
+                                复制 SQL
+                              </Button>
+                            </div>
+                            <pre className="bg-slate-800 text-green-300 p-2.5 rounded text-xs font-mono overflow-x-auto m-0">
+                              {dbViewSql.sampleQuerySql}
+                            </pre>
+                          </div>
+
+                          <div>
+                            <div className="text-xs font-medium text-gray-600 mb-1">
+                              视图实时数据预览（前 10 条 / 共 {previewResult.total} 条）
+                            </div>
+                            <Table
+                              size="small"
+                              bordered
+                              rowKey={(_, idx) => `dbv-${idx}`}
+                              pagination={false}
+                              scroll={{ x: 'max-content', y: 240 }}
+                              dataSource={previewResult.records.slice(0, 10)}
+                              columns={previewResult.columns.slice(0, 8).map((col) => ({
+                                title: col.title,
+                                dataIndex: col.key,
+                                key: col.key,
+                                ellipsis: true,
+                                width: 140,
+                                render: (val: any) =>
+                                  val === null || val === undefined || val === '' ? (
+                                    <span className="text-gray-300">-</span>
+                                  ) : (
+                                    <span className="text-xs font-mono">{String(val)}</span>
+                                  ),
+                              }))}
+                            />
+                          </div>
                         </div>
                       ),
                     },

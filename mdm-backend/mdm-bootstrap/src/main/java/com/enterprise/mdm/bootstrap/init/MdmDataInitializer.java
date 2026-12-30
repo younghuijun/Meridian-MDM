@@ -5,11 +5,14 @@ import com.enterprise.mdm.common.constant.MdmConstants;
 import com.enterprise.mdm.common.util.CryptoService;
 import com.enterprise.mdm.explorer.service.ExplorerService;
 import com.enterprise.mdm.integration.entity.MdmImportBatch;
+import com.enterprise.mdm.integration.entity.MdmMqConnector;
 import com.enterprise.mdm.integration.entity.MdmPushTarget;
 import com.enterprise.mdm.integration.entity.MdmSubscriptionView;
 import com.enterprise.mdm.integration.mapper.MdmImportBatchMapper;
+import com.enterprise.mdm.integration.mapper.MdmMqConnectorMapper;
 import com.enterprise.mdm.integration.mapper.MdmPushTargetMapper;
 import com.enterprise.mdm.integration.mapper.MdmSubscriptionViewMapper;
+import com.enterprise.mdm.integration.service.SubscriptionDbViewService;
 import com.enterprise.mdm.modeling.dto.EntityDetailDto;
 import com.enterprise.mdm.modeling.dto.ModelDetailDto;
 import com.enterprise.mdm.modeling.entity.*;
@@ -54,6 +57,8 @@ public class MdmDataInitializer implements ApplicationRunner {
     private final MdmImportBatchMapper batchMapper;
     private final MdmSubscriptionViewMapper subViewMapper;
     private final MdmPushTargetMapper pushTargetMapper;
+    private final MdmMqConnectorMapper mqConnectorMapper;
+    private final SubscriptionDbViewService subscriptionDbViewService;
     private final JdbcTemplate jdbcTemplate;
     private final ObjectMapper objectMapper;
 
@@ -74,6 +79,7 @@ public class MdmDataInitializer implements ApplicationRunner {
             log.info("MDM metadata already initialized ({} models). Checking sample records and security seed...", count);
             seedSampleRecords();
             ensureSecurityDefaultsSeeded();
+            ensureSubscriptionDefaultsSeeded();
             return;
         }
         log.info("Initializing MDM metadata, dynamic physical tables, rules, versions, and sample records...");
@@ -83,6 +89,7 @@ public class MdmDataInitializer implements ApplicationRunner {
         seedBusinessRules();
         seedIntegrationAndSystem();
         ensureSecurityDefaultsSeeded();
+        ensureSubscriptionDefaultsSeeded();
         log.info("MDM initial seed completed successfully.");
     }
 
@@ -576,6 +583,111 @@ public class MdmDataInitializer implements ApplicationRunner {
             }
         } catch (Exception e) {
             log.warn("ensureSecurityDefaultsSeeded skipped: {}", e.getMessage());
+        }
+    }
+
+    /**
+     * 幂等补齐数据订阅与分发（V8）预置数据：Kafka 连接器、多格式订阅示例及 mdm_sub 实时视图
+     */
+    private void ensureSubscriptionDefaultsSeeded() {
+        try {
+            // 1. 预置 Apache Kafka 连接器
+            if (mqConnectorMapper.selectById("mq-kafka-prod") == null) {
+                MdmMqConnector kafka = new MdmMqConnector();
+                kafka.setId("mq-kafka-prod");
+                kafka.setName("生产 Kafka 主数据事件总线");
+                kafka.setBrokerType("KAFKA");
+                kafka.setEndpoints("kafka-01.corp.internal:9092,kafka-02.corp.internal:9092");
+                kafka.setAuthType("SASL_SCRAM");
+                kafka.setUsername("mdm_producer");
+                kafka.setSecretEncrypted(cryptoService.encrypt("demo-kafka-scram-secret"));
+                kafka.setSecretMasked("demo••••cret");
+                kafka.setStatus("Active");
+                kafka.setLastTestStatus("OK");
+                kafka.setLastTestAt(java.time.LocalDateTime.now());
+                kafka.setDescription("供 ERP / WMS / BI 订阅主数据变更事件的 Apache Kafka 生产集群");
+                kafka.setCreatedAt(java.time.LocalDateTime.now());
+                mqConnectorMapper.insert(kafka);
+            }
+
+            // 2. 升级 sub-1 补齐 V8 多协议配置（Web API + Kafka MQ + DB View）
+            MdmSubscriptionView sv1 = subViewMapper.selectById("sub-1");
+            if (sv1 != null && (sv1.getDbViewConfig() == null || sv1.getDbViewConfig().isBlank())) {
+                sv1.setDescription("面向 SAP S/4HANA 与 WMS 仓储系统的现行生效物料快照，自动隐藏标准成本敏感字段");
+                sv1.setVersionBindMode("FLAG");
+                sv1.setObjectType("ENTITY");
+                sv1.setFormat("LEAF_CURRENT");
+                sv1.setFilterLogic("AND");
+                sv1.setFilterConditions("[{\"id\":\"fc-1\",\"field\":\"$ValidationStatus$\",\"operator\":\"eq\",\"value\":\"验证成功\"}]");
+                sv1.setProtocols("[\"WEB_API\",\"MQ\",\"DB_VIEW\"]");
+                sv1.setMqConfig("{\"connectorId\":\"mq-kafka-prod\",\"topic\":\"mdm.product.erp.active\",\"keyStrategy\":\"ENTITY_CODE\",\"triggers\":[\"REALTIME_CHANGE\",\"VERSION_COMMIT\",\"MANUAL_REPLAY\"],\"maxRetries\":3}");
+                sv1.setDbViewConfig("{\"schemaName\":\"mdm_sub\",\"viewName\":\"vw_mdm_prd_erp_active\",\"grantedDbRoles\":[\"etl_dw_reader\",\"erp_sync_ro\"],\"autoRebuildOnFlagSwitch\":true}");
+                sv1.setCreatedBy("admin");
+                subViewMapper.updateById(sv1);
+                subscriptionDbViewService.syncDbViewForSubscription(sv1);
+            }
+
+            // 3. 预置 SCD2 拉链历史订阅示例
+            if (subViewMapper.selectById("sub-2") == null) {
+                MdmSubscriptionView sv2 = new MdmSubscriptionView();
+                sv2.setId("sub-2");
+                sv2.setName("数仓物料 SCD Type 2 拉链历史视图");
+                sv2.setViewCode("vw_mdm_prd_dw_scd2");
+                sv2.setDescription("按时间轴切分 ValidFrom / ValidTo / IsCurrent 有效期区间的物料维度拉链表");
+                sv2.setModelKey("Product");
+                sv2.setEntityKey("Product");
+                sv2.setVersionBindMode("FLAG");
+                sv2.setVersionFlag("Current");
+                sv2.setObjectType("ENTITY");
+                sv2.setFormat("LEAF_SCD2");
+                sv2.setFields("[\"Code\",\"Name\",\"ProductSubCategory\",\"Color\",\"MSRP\"]");
+                sv2.setFilterLogic("AND");
+                sv2.setFilterConditions("[]");
+                sv2.setMaskedFields("[]");
+                sv2.setProtocols("[\"WEB_API\",\"DB_VIEW\"]");
+                sv2.setDbViewConfig("{\"schemaName\":\"mdm_sub\",\"viewName\":\"vw_mdm_prd_dw_scd2\",\"grantedDbRoles\":[\"etl_dw_reader\",\"bi_readonly\"],\"autoRebuildOnFlagSwitch\":true}");
+                sv2.setSubscribers("[\"企业数仓 ODS/DIM\"]");
+                sv2.setStatus("Active");
+                sv2.setCreatedBy("admin");
+                sv2.setUpdatedAt("2026-12-06 10:15");
+                subViewMapper.insert(sv2);
+                subscriptionDbViewService.syncDbViewForSubscription(sv2);
+            }
+
+            // 4. 预置派生层级宽表订阅示例
+            if (subViewMapper.selectById("sub-3") == null) {
+                ModelDetailDto prdModel = modelingService.getModelDetail("Product");
+                String dhId = (prdModel.getDerivedHierarchies() != null && !prdModel.getDerivedHierarchies().isEmpty())
+                        ? prdModel.getDerivedHierarchies().get(0).getId() : null;
+                if (dhId != null) {
+                    MdmSubscriptionView sv3 = new MdmSubscriptionView();
+                    sv3.setId("sub-3");
+                    sv3.setName("BI 产品分类派生层级宽表");
+                    sv3.setViewCode("vw_mdm_prd_dh_levels");
+                    sv3.setDescription("大类 → 子类 → 产品横向展平宽表，供 BI 多维钻取分析");
+                    sv3.setModelKey("Product");
+                    sv3.setEntityKey("Product");
+                    sv3.setHierarchyId(dhId);
+                    sv3.setVersionBindMode("FLAG");
+                    sv3.setVersionFlag("Current");
+                    sv3.setObjectType("HIERARCHY");
+                    sv3.setFormat("DERIVED_LEVELS");
+                    sv3.setFields("[]");
+                    sv3.setFilterLogic("AND");
+                    sv3.setFilterConditions("[]");
+                    sv3.setMaskedFields("[]");
+                    sv3.setProtocols("[\"WEB_API\",\"DB_VIEW\"]");
+                    sv3.setDbViewConfig("{\"schemaName\":\"mdm_sub\",\"viewName\":\"vw_mdm_prd_dh_levels\",\"grantedDbRoles\":[\"bi_readonly\"],\"autoRebuildOnFlagSwitch\":true}");
+                    sv3.setSubscribers("[\"BI 经营分析平台\"]");
+                    sv3.setStatus("Active");
+                    sv3.setCreatedBy("admin");
+                    sv3.setUpdatedAt("2026-12-06 11:20");
+                    subViewMapper.insert(sv3);
+                    subscriptionDbViewService.syncDbViewForSubscription(sv3);
+                }
+            }
+        } catch (Exception e) {
+            log.warn("ensureSubscriptionDefaultsSeeded skipped: {}", e.getMessage());
         }
     }
 

@@ -98,14 +98,49 @@ public class ExplorerService {
         String table = IdentifierValidator.requireSafeIdentifier(entity.getTableName(), "物理表");
 
         Map<String, MdmAttribute> attrByName = buildAttrByName(entity);
+        boolean inMemAdv = needsInMemoryAdvFilter(req, attrByName);
+        boolean inMemSort = needsInMemorySort(req.getSortField(), attrByName);
         List<Object> params = new ArrayList<>();
-        String whereSql = buildWhereClause(entity, attrByName, resolvedVersionId, req, params);
-        String orderSql = buildOrderClause(attrByName, req.getSortField(), req.getSortOrder());
+        String whereSql = buildWhereClause(entity, attrByName, resolvedVersionId, req, params, !inMemAdv);
+        String orderSql = inMemSort ? "" : buildOrderClause(attrByName, req.getSortField(), req.getSortOrder());
 
-        Long total = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM " + table + whereSql, Long.class, params.toArray());
         long safePage = Math.max(1, req.getPage());
         long safeSize = Math.min(500, Math.max(1, req.getSize()));
         long offset = (safePage - 1) * safeSize;
+
+        if (inMemAdv || inMemSort) {
+            List<Map<String, Object>> allRows = jdbcTemplate.queryForList(
+                    "SELECT * FROM " + table + whereSql + orderSql,
+                    params.toArray()
+            );
+            Map<String, String> colToAttr = buildColToAttrMap(entity);
+            List<Map<String, Object>> decrypted = new ArrayList<>(allRows.size());
+            for (Map<String, Object> r : allRows) {
+                Map<String, Object> mapped = mapRowToFrontend(r, colToAttr);
+                decryptRecordInPlace(mapped, entity);
+                if (!inMemAdv || matchesAdvConditionsInMemory(mapped, req, attrByName)) {
+                    decrypted.add(mapped);
+                }
+            }
+            if (inMemSort) {
+                sortRecordsInMemory(decrypted, req.getSortField(), req.getSortOrder(), attrByName);
+            }
+            long total = decrypted.size();
+            int fromIdx = (int) Math.min(offset, total);
+            int toIdx = (int) Math.min(offset + safeSize, total);
+            List<Map<String, Object>> pageSlice = decrypted.subList(fromIdx, toIdx);
+            Map<String, Long> annotationCounts = loadAnnotationCounts(table + "_an", resolvedVersionId, pageSlice);
+            List<Map<String, Object>> records = new ArrayList<>(pageSlice.size());
+            for (Map<String, Object> mapped : pageSlice) {
+                applyMaskingForResponse(mapped, entity);
+                String code = String.valueOf(mapped.getOrDefault(MdmConstants.FIELD_CODE, ""));
+                mapped.put(MdmConstants.FIELD_ANNOTATION_COUNT, annotationCounts.getOrDefault(code, 0L));
+                records.add(mapped);
+            }
+            return new PageResult<>(records, total, safePage, safeSize);
+        }
+
+        Long total = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM " + table + whereSql, Long.class, params.toArray());
 
         List<Object> pageParams = new ArrayList<>(params);
         pageParams.add(safeSize);
@@ -137,9 +172,32 @@ public class ExplorerService {
         String table = IdentifierValidator.requireSafeIdentifier(entity.getTableName(), "物理表");
 
         Map<String, MdmAttribute> attrByName = buildAttrByName(entity);
+        boolean inMemAdv = needsInMemoryAdvFilter(req, attrByName);
+        boolean inMemSort = needsInMemorySort(req.getSortField(), attrByName);
         List<Object> params = new ArrayList<>();
-        String whereSql = buildWhereClause(entity, attrByName, resolvedVersionId, req, params);
-        String orderSql = buildOrderClause(attrByName, req.getSortField(), req.getSortOrder());
+        String whereSql = buildWhereClause(entity, attrByName, resolvedVersionId, req, params, !inMemAdv);
+        String orderSql = inMemSort ? "" : buildOrderClause(attrByName, req.getSortField(), req.getSortOrder());
+        if (inMemAdv || inMemSort) {
+            List<Map<String, Object>> allRows = jdbcTemplate.queryForList(
+                    "SELECT * FROM " + table + whereSql + orderSql,
+                    params.toArray()
+            );
+            Map<String, String> colToAttr = buildColToAttrMap(entity);
+            List<Map<String, Object>> decrypted = new ArrayList<>(allRows.size());
+            for (Map<String, Object> r : allRows) {
+                Map<String, Object> mapped = mapRowToFrontend(r, colToAttr);
+                decryptRecordInPlace(mapped, entity);
+                if (!inMemAdv || matchesAdvConditionsInMemory(mapped, req, attrByName)) {
+                    decrypted.add(mapped);
+                }
+            }
+            if (inMemSort) {
+                sortRecordsInMemory(decrypted, req.getSortField(), req.getSortOrder(), attrByName);
+            }
+            return decrypted.stream()
+                    .map(m -> String.valueOf(m.getOrDefault(MdmConstants.FIELD_MEMBER_MUID, "")))
+                    .toList();
+        }
         return jdbcTemplate.queryForList(
                 "SELECT muid FROM " + table + whereSql + orderSql,
                 String.class,
@@ -199,9 +257,11 @@ public class ExplorerService {
         String table = IdentifierValidator.requireSafeIdentifier(entity.getTableName(), "物理表");
 
         Map<String, MdmAttribute> attrByName = buildAttrByName(entity);
+        boolean inMemAdv = needsInMemoryAdvFilter(req, attrByName);
+        boolean inMemSort = needsInMemorySort(req.getSortField(), attrByName);
         List<Object> params = new ArrayList<>();
-        String whereSql = buildWhereClause(entity, attrByName, resolvedVersionId, req, params);
-        String orderSql = buildOrderClause(attrByName, req.getSortField(), req.getSortOrder());
+        String whereSql = buildWhereClause(entity, attrByName, resolvedVersionId, req, params, !inMemAdv);
+        String orderSql = inMemSort ? "" : buildOrderClause(attrByName, req.getSortField(), req.getSortOrder());
 
         List<Map<String, Object>> rows = jdbcTemplate.queryForList(
                 "SELECT * FROM " + table + whereSql + orderSql + " LIMIT 50000",
@@ -223,9 +283,18 @@ public class ExplorerService {
         }
         sb.append(String.join(",", headers.stream().map(this::csvEsc).toList())).append("\n");
 
+        List<Map<String, Object>> mappedRows = new ArrayList<>(rows.size());
         for (Map<String, Object> row : rows) {
             Map<String, Object> mapped = mapRowToFrontend(row, colToAttr);
             decryptRecordInPlace(mapped, entity);
+            if (!inMemAdv || matchesAdvConditionsInMemory(mapped, req, attrByName)) {
+                mappedRows.add(mapped);
+            }
+        }
+        if (inMemSort) {
+            sortRecordsInMemory(mappedRows, req.getSortField(), req.getSortOrder(), attrByName);
+        }
+        for (Map<String, Object> mapped : mappedRows) {
             applyMaskingForResponse(mapped, entity);
             List<String> cells = new ArrayList<>();
             cells.add(csvEsc(mapped.get(MdmConstants.FIELD_CODE)));
@@ -1024,12 +1093,169 @@ public class ExplorerService {
         return nodes;
     }
 
+    private boolean needsInMemoryAdvFilter(MemberQueryRequest req, Map<String, MdmAttribute> attrByName) {
+        if (req.getAdvConditions() == null || req.getAdvConditions().isEmpty()) return false;
+        for (MemberQueryRequest.AdvCondition c : req.getAdvConditions()) {
+            if (c == null || c.getField() == null || c.getOp() == null) continue;
+            MdmAttribute attr = attrByName.get(c.getField());
+            if (attr != null && Boolean.TRUE.equals(attr.getEncrypted())) {
+                String op = c.getOp().toLowerCase(Locale.ROOT);
+                if (!"eq".equals(op) && !"neq".equals(op) && !"is_empty".equals(op) && !"not_empty".equals(op)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private boolean needsInMemorySort(String sortField, Map<String, MdmAttribute> attrByName) {
+        if (sortField == null || sortField.isBlank()) return false;
+        MdmAttribute attr = attrByName.get(sortField);
+        return attr != null && Boolean.TRUE.equals(attr.getEncrypted());
+    }
+
+    private Object resolveFrontendFieldValue(Map<String, Object> record, String field) {
+        return switch (field) {
+            case MdmConstants.FIELD_CODE, "code" -> record.get(MdmConstants.FIELD_CODE);
+            case MdmConstants.FIELD_NAME, "name" -> record.get(MdmConstants.FIELD_NAME);
+            case MdmConstants.FIELD_MEMBER_MUID, "muid" -> record.get(MdmConstants.FIELD_MEMBER_MUID);
+            case MdmConstants.FIELD_VALIDATION_STATUS, "validation_status" -> record.get(MdmConstants.FIELD_VALIDATION_STATUS);
+            case MdmConstants.FIELD_INPUT_STATUS, "input_status" -> record.get(MdmConstants.FIELD_INPUT_STATUS);
+            case MdmConstants.FIELD_REVISION_ID, "revision_id" -> record.get(MdmConstants.FIELD_REVISION_ID);
+            case MdmConstants.FIELD_VERSION_ID, "version_id" -> record.get(MdmConstants.FIELD_VERSION_ID);
+            case MdmConstants.FIELD_MEMBER_TYPE, "member_type" -> record.get(MdmConstants.FIELD_MEMBER_TYPE);
+            case MdmConstants.FIELD_ACTIVE_STATUS -> record.get(MdmConstants.FIELD_ACTIVE_STATUS);
+            case MdmConstants.FIELD_IS_DELETED, "is_deleted" -> record.get(MdmConstants.FIELD_IS_DELETED);
+            case MdmConstants.FIELD_CREATED_BY, "created_by" -> record.get(MdmConstants.FIELD_CREATED_BY);
+            case MdmConstants.FIELD_CREATED_AT, "created_at" -> record.get(MdmConstants.FIELD_CREATED_AT);
+            case MdmConstants.FIELD_UPDATED_BY, "updated_by" -> record.get(MdmConstants.FIELD_UPDATED_BY);
+            case MdmConstants.FIELD_UPDATED_AT, "updated_at" -> record.get(MdmConstants.FIELD_UPDATED_AT);
+            default -> record.get(field);
+        };
+    }
+
+    private boolean matchesAdvConditionsInMemory(
+            Map<String, Object> record,
+            MemberQueryRequest req,
+            Map<String, MdmAttribute> attrByName) {
+        if (req.getAdvConditions() == null || req.getAdvConditions().isEmpty()) return true;
+        boolean isOr = "OR".equalsIgnoreCase(req.getAdvFilterLogic());
+        boolean evaluatedAny = false;
+        for (MemberQueryRequest.AdvCondition c : req.getAdvConditions()) {
+            if (c == null || c.getField() == null || c.getField().isBlank() || c.getOp() == null) continue;
+            evaluatedAny = true;
+            boolean matched = evalSingleAdvCondition(record, c, attrByName);
+            if (isOr && matched) return true;
+            if (!isOr && !matched) return false;
+        }
+        return !evaluatedAny || !isOr;
+    }
+
+    private boolean evalSingleAdvCondition(
+            Map<String, Object> record,
+            MemberQueryRequest.AdvCondition c,
+            Map<String, MdmAttribute> attrByName) {
+        Object rawVal = resolveFrontendFieldValue(record, c.getField());
+        MdmAttribute attr = attrByName.get(c.getField());
+        boolean isNumeric = attr != null && "Number".equalsIgnoreCase(attr.getDataType());
+        String op = c.getOp().toLowerCase(Locale.ROOT);
+        String val = c.getValue() == null ? "" : c.getValue();
+
+        if (MdmConstants.FIELD_ACTIVE_STATUS.equals(c.getField())) {
+            boolean targetBool = !("false".equalsIgnoreCase(val) || "已停用".equals(val) || "INACTIVE".equalsIgnoreCase(val) || "0".equals(val));
+            boolean actualBool = !Boolean.FALSE.equals(rawVal);
+            if ("eq".equals(op)) return actualBool == targetBool;
+            if ("neq".equals(op)) return actualBool != targetBool;
+        }
+
+        String strVal = rawVal == null ? "" : String.valueOf(rawVal);
+        return switch (op) {
+            case "is_empty" -> rawVal == null || strVal.trim().isEmpty();
+            case "not_empty" -> rawVal != null && !strVal.trim().isEmpty();
+            case "eq" -> {
+                if (isNumeric) {
+                    BigDecimal a = tryParseDecimal(strVal);
+                    BigDecimal b = tryParseDecimal(val);
+                    yield (a != null && b != null) ? a.compareTo(b) == 0 : strVal.equals(val);
+                }
+                if (attr != null && "Domain".equalsIgnoreCase(attr.getDataType())) {
+                    String cleanTarget = MaskingUtil.extractCleanValue(val);
+                    yield strVal.equals(val) || MaskingUtil.extractCleanValue(strVal).equals(cleanTarget);
+                }
+                yield strVal.equals(val);
+            }
+            case "neq" -> {
+                if (rawVal == null) yield true;
+                if (isNumeric) {
+                    BigDecimal a = tryParseDecimal(strVal);
+                    BigDecimal b = tryParseDecimal(val);
+                    yield (a != null && b != null) ? a.compareTo(b) != 0 : !strVal.equals(val);
+                }
+                if (attr != null && "Domain".equalsIgnoreCase(attr.getDataType())) {
+                    String cleanTarget = MaskingUtil.extractCleanValue(val);
+                    yield !strVal.equals(val) && !MaskingUtil.extractCleanValue(strVal).equals(cleanTarget);
+                }
+                yield !strVal.equals(val);
+            }
+            case "contains" -> rawVal != null && strVal.toLowerCase(Locale.ROOT).contains(val.toLowerCase(Locale.ROOT));
+            case "not_contains" -> rawVal == null || !strVal.toLowerCase(Locale.ROOT).contains(val.toLowerCase(Locale.ROOT));
+            case "starts_with" -> rawVal != null && strVal.toLowerCase(Locale.ROOT).startsWith(val.toLowerCase(Locale.ROOT));
+            case "ends_with" -> rawVal != null && strVal.toLowerCase(Locale.ROOT).endsWith(val.toLowerCase(Locale.ROOT));
+            case "gt", "gte", "lt", "lte" -> {
+                if (rawVal == null || strVal.isBlank()) yield false;
+                int cmp;
+                BigDecimal a = isNumeric ? tryParseDecimal(strVal) : null;
+                BigDecimal b = isNumeric ? tryParseDecimal(val) : null;
+                if (a != null && b != null) {
+                    cmp = a.compareTo(b);
+                } else {
+                    cmp = strVal.compareTo(val);
+                }
+                yield switch (op) {
+                    case "gt" -> cmp > 0;
+                    case "gte" -> cmp >= 0;
+                    case "lt" -> cmp < 0;
+                    default -> cmp <= 0;
+                };
+            }
+            default -> true;
+        };
+    }
+
+    private void sortRecordsInMemory(
+            List<Map<String, Object>> records,
+            String sortField,
+            String sortOrder,
+            Map<String, MdmAttribute> attrByName) {
+        if (sortField == null || sortField.isBlank() || records.size() <= 1) return;
+        boolean desc = "desc".equalsIgnoreCase(sortOrder) || "descend".equalsIgnoreCase(sortOrder);
+        MdmAttribute attr = attrByName.get(sortField);
+        boolean isNumeric = attr != null && "Number".equalsIgnoreCase(attr.getDataType());
+        records.sort((m1, m2) -> {
+            Object v1 = resolveFrontendFieldValue(m1, sortField);
+            Object v2 = resolveFrontendFieldValue(m2, sortField);
+            if (v1 == null && v2 == null) return 0;
+            if (v1 == null) return 1;
+            if (v2 == null) return -1;
+            int cmp;
+            if (isNumeric) {
+                BigDecimal b1 = tryParseDecimal(String.valueOf(v1));
+                BigDecimal b2 = tryParseDecimal(String.valueOf(v2));
+                cmp = (b1 != null && b2 != null) ? b1.compareTo(b2) : String.valueOf(v1).compareTo(String.valueOf(v2));
+            } else {
+                cmp = String.valueOf(v1).compareTo(String.valueOf(v2));
+            }
+            return desc ? -cmp : cmp;
+        });
+    }
+
     private String buildWhereClause(
             EntityDetailDto entity,
             Map<String, MdmAttribute> attrByName,
             String resolvedVersionId,
             MemberQueryRequest req,
-            List<Object> params) {
+            List<Object> params,
+            boolean includeAdvConditions) {
         StringBuilder where = new StringBuilder(" WHERE version_id = ?");
         params.add(resolvedVersionId);
 
@@ -1085,7 +1311,7 @@ public class ExplorerService {
             where.append(" AND (").append(String.join(" OR ", kwClauses)).append(")");
         }
 
-        if (req.getAdvConditions() != null && !req.getAdvConditions().isEmpty()) {
+        if (includeAdvConditions && req.getAdvConditions() != null && !req.getAdvConditions().isEmpty()) {
             String joiner = "OR".equalsIgnoreCase(req.getAdvFilterLogic()) ? " OR " : " AND ";
             List<String> condSqls = new ArrayList<>();
             for (MemberQueryRequest.AdvCondition c : req.getAdvConditions()) {
@@ -1242,7 +1468,7 @@ public class ExplorerService {
     private Map<String, Long> loadAnnotationCounts(String anTableRaw, String versionId, List<Map<String, Object>> rows) {
         if (rows == null || rows.isEmpty()) return Map.of();
         List<String> codes = rows.stream()
-                .map(r -> r.get("code"))
+                .map(r -> r.get("code") != null ? r.get("code") : r.get(MdmConstants.FIELD_CODE))
                 .filter(Objects::nonNull)
                 .map(String::valueOf)
                 .distinct()
@@ -1413,7 +1639,15 @@ public class ExplorerService {
             if (Boolean.TRUE.equals(attr.getEncrypted())) {
                 Object val = record.get(attr.getName());
                 if (val != null) {
-                    record.put(attr.getName(), cryptoService.decrypt(String.valueOf(val)));
+                    String plain = cryptoService.decrypt(String.valueOf(val));
+                    if ("Number".equalsIgnoreCase(attr.getDataType()) && plain != null && !plain.isBlank()) {
+                        try {
+                            record.put(attr.getName(), new java.math.BigDecimal(plain.trim()));
+                            continue;
+                        } catch (NumberFormatException ignored) {
+                        }
+                    }
+                    record.put(attr.getName(), plain);
                 }
             }
         }

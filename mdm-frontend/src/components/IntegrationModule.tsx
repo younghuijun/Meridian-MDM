@@ -32,14 +32,17 @@ import { MODEL_META } from '../data/mdmStore';
 import type {
   ImportBatch,
   MdmVersion,
+  MdsCollectionDef,
   ModelKey,
   ModelMeta,
   PushTarget,
   SubscriptionView,
+  VersionFlag,
 } from '../types';
 import { integrationApi, type BatchQueryParams } from '../api/integrationApi';
 import { IMPORT_METHOD_META, ImportWizardModal } from './integration/ImportWizardModal';
 import { StagingDetailDrawer } from './integration/StagingDetailDrawer';
+import { SubscriptionDistributionPanel } from './integration/SubscriptionDistributionPanel';
 
 const { Text } = Typography;
 
@@ -58,6 +61,8 @@ interface IntegrationModuleProps {
   models?: Record<string, ModelMeta>;
   modelKey: ModelKey;
   versions?: MdmVersion[];
+  flags?: VersionFlag[];
+  collections?: MdsCollectionDef[];
   currentVersion?: MdmVersion;
   batches: ImportBatch[];
   onUpdateBatches: (batches: ImportBatch[]) => void;
@@ -73,6 +78,8 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
   models,
   modelKey,
   versions = [],
+  flags = [],
+  collections = [],
   currentVersion,
   batches,
   onUpdateBatches,
@@ -616,110 +623,15 @@ export const IntegrationModule: React.FC<IntegrationModuleProps> = ({
             label: `数据订阅与分发 (${subscriptions.length})`,
             icon: <ApiOutlined />,
             children: (
-              <div className="flex flex-col gap-4">
-                <Card
-                  size="small"
-                  title="订阅视图构建器 (Subscription Views)"
-                  extra={
-                    <Button type="primary" size="small" icon={<PlusOutlined />} onClick={() => setSubModalOpen(true)}>
-                      新建订阅视图
-                    </Button>
-                  }
-                >
-                  <Table<SubscriptionView>
-                    size="small"
-                    rowKey="id"
-                    pagination={false}
-                    dataSource={subscriptions}
-                    columns={[
-                      { title: '视图名称', dataIndex: 'name', width: 180 },
-                      {
-                        title: '物理视图名',
-                        dataIndex: 'viewCode',
-                        width: 210,
-                        render: (v) => <code className="text-xs">{v}</code>,
-                      },
-                      { title: '模型 / 实体', key: 'me', width: 150, render: (_, r) => `${r.modelKey}.${r.entityKey}` },
-                      {
-                        title: '绑定标记',
-                        dataIndex: 'versionFlag',
-                        width: 100,
-                        render: (v) => <Tag color="geekblue">{v}</Tag>,
-                      },
-                      {
-                        title: '脱敏字段',
-                        dataIndex: 'maskedFields',
-                        width: 140,
-                        render: (arr: string[] = []) =>
-                          arr.length ? arr.map((f) => <Tag key={f} color="magenta">{f}</Tag>) : '-',
-                      },
-                      {
-                        title: '状态',
-                        dataIndex: 'status',
-                        width: 85,
-                        render: (s) => <Badge status={s === 'Active' ? 'success' : 'default'} text={s} />,
-                      },
-                      {
-                        title: '消费测试',
-                        key: 'consume',
-                        width: 100,
-                        render: (_, r) => (
-                          <Button
-                            size="small"
-                            icon={<EyeOutlined />}
-                            loading={busyId === r.id}
-                            onClick={() => handleConsumeView(r)}
-                          >
-                            预览数据
-                          </Button>
-                        ),
-                      },
-                    ]}
-                  />
-                </Card>
-
-                <Card size="small" title="外部系统推送监控 (Downstream Delivery)">
-                  <Table<PushTarget>
-                    size="small"
-                    rowKey="id"
-                    pagination={false}
-                    dataSource={pushTargets}
-                    columns={[
-                      { title: '下游系统', dataIndex: 'name', width: 180 },
-                      { title: '类型', dataIndex: 'systemType', width: 90, render: (v) => <Tag>{v}</Tag> },
-                      { title: '协议', dataIndex: 'protocol', width: 110 },
-                      { title: '推送频率', dataIndex: 'frequency', width: 100 },
-                      {
-                        title: '最近状态',
-                        dataIndex: 'lastStatus',
-                        width: 100,
-                        render: (s) => (
-                          <Tag color={s === 'SUCCESS' ? 'success' : s === 'DELAYED' ? 'warning' : 'error'}>
-                            {s === 'SUCCESS' ? '正常' : s === 'DELAYED' ? '延迟' : '失败'}
-                          </Tag>
-                        ),
-                      },
-                      { title: '最近推送时间', dataIndex: 'lastPushTime', width: 160 },
-                      { title: '条数', dataIndex: 'lastCount', width: 70, align: 'right' },
-                      {
-                        title: '操作',
-                        key: 'act',
-                        width: 100,
-                        render: (_, r) => (
-                          <Button
-                            size="small"
-                            icon={<SyncOutlined />}
-                            loading={busyId === r.id}
-                            onClick={() => handleTriggerPush(r)}
-                          >
-                            立即推送
-                          </Button>
-                        ),
-                      },
-                    ]}
-                  />
-                </Card>
-              </div>
+              <SubscriptionDistributionPanel
+                models={modelMap}
+                modelKey={model.modelKey}
+                versions={versions}
+                flags={flags}
+                collections={collections}
+                subscriptions={subscriptions}
+                onUpdateSubscriptions={onUpdateSubscriptions}
+              />
             ),
           },
         ]}

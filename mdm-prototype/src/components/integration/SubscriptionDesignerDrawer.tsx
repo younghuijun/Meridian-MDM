@@ -43,6 +43,7 @@ import type {
 } from '../../types';
 import {
   buildFilterSummary,
+  DB_READONLY_ROLES,
   FORMATS_BY_OBJECT,
   MQ_BROKER_META,
   MQ_TRIGGER_META,
@@ -145,6 +146,11 @@ export const SubscriptionDesignerDrawer: React.FC<SubscriptionDesignerDrawerProp
   ]);
   const [mqKeyStrategy, setMqKeyStrategy] = useState<MqKeyStrategy>('ENTITY_CODE');
   const [mqMaxRetries, setMqMaxRetries] = useState<number>(3);
+  // DB View (ETL) 分发配置
+  const [dbViewEnabled, setDbViewEnabled] = useState(false);
+  const [dbViewName, setDbViewName] = useState<string>('');
+  const [dbViewAutoRebuild, setDbViewAutoRebuild] = useState(true);
+  const [dbViewRoles, setDbViewRoles] = useState<string[]>(['etl_dw_reader']);
 
   const currentModel = models[selModelKey] || Object.values(models)[0];
   const modelVersions = useMemo(
@@ -223,6 +229,16 @@ export const SubscriptionDesignerDrawer: React.FC<SubscriptionDesignerDrawerProp
       );
       setMqKeyStrategy(mqCfg?.keyStrategy || 'ENTITY_CODE');
       setMqMaxRetries(mqCfg?.maxRetries ?? 3);
+      const dbCfg = norm.dbViewConfig;
+      const hasDbView = Boolean(dbCfg?.enabled || norm.protocols?.includes('DB_VIEW'));
+      setDbViewEnabled(hasDbView);
+      setDbViewName(dbCfg?.viewName || `vw_${norm.viewCode}`);
+      setDbViewAutoRebuild(dbCfg?.autoRebuildOnFlagSwitch ?? true);
+      setDbViewRoles(
+        dbCfg?.grantedDbRoles && dbCfg.grantedDbRoles.length > 0
+          ? dbCfg.grantedDbRoles
+          : ['etl_dw_reader']
+      );
       setFieldSearch('');
     } else {
       const initModelKey = models[defaultModelKey] ? defaultModelKey : Object.keys(models)[0];
@@ -274,6 +290,10 @@ export const SubscriptionDesignerDrawer: React.FC<SubscriptionDesignerDrawerProp
       setMqTriggers(['REALTIME_CHANGE', 'MANUAL_REPLAY']);
       setMqKeyStrategy('ENTITY_CODE');
       setMqMaxRetries(3);
+      setDbViewEnabled(false);
+      setDbViewName(`vw_${initCode}`);
+      setDbViewAutoRebuild(true);
+      setDbViewRoles(['etl_dw_reader']);
       setFieldSearch('');
     }
   }, [open, editingSub, defaultModelKey, models, versions, flags, apiKeys]);
@@ -537,7 +557,11 @@ export const SubscriptionDesignerDrawer: React.FC<SubscriptionDesignerDrawerProp
       filterLogic,
       filterConditions: cleanConds,
       rowFilter: buildFilterSummary(cleanConds, filterLogic),
-      protocols: mqEnabled ? ['WEB_API', 'MQ'] : ['WEB_API'],
+      protocols: [
+        'WEB_API',
+        ...(mqEnabled ? (['MQ'] as const) : []),
+        ...(dbViewEnabled ? (['DB_VIEW'] as const) : []),
+      ],
       mqConfig: mqEnabled
         ? {
             enabled: true,
@@ -547,6 +571,15 @@ export const SubscriptionDesignerDrawer: React.FC<SubscriptionDesignerDrawerProp
             triggers: mqTriggers.length > 0 ? mqTriggers : ['REALTIME_CHANGE'],
             keyStrategy: mqKeyStrategy,
             maxRetries: mqMaxRetries || 3,
+          }
+        : undefined,
+      dbViewConfig: dbViewEnabled
+        ? {
+            enabled: true,
+            schemaName: 'mdm_sub',
+            viewName: dbViewName.trim() || `vw_${viewCode.trim().toLowerCase()}`,
+            autoRebuildOnFlagSwitch: dbViewAutoRebuild,
+            grantedDbRoles: dbViewRoles.length > 0 ? dbViewRoles : ['etl_dw_reader'],
           }
         : undefined,
       subscribers: boundConsumerNames,
@@ -1004,7 +1037,7 @@ export const SubscriptionDesignerDrawer: React.FC<SubscriptionDesignerDrawerProp
           },
           {
             key: 'distribution',
-            label: `分发与授权（${boundKeyIds.length ? `已绑定 ${boundKeyIds.length} 个凭证` : '未绑定凭证'}${mqEnabled ? '，MQ 已启用' : ''}）`,
+            label: `分发与授权（${boundKeyIds.length ? `已绑定 ${boundKeyIds.length} 个凭证` : '未绑定凭证'}${mqEnabled ? '，MQ 已启用' : ''}${dbViewEnabled ? '，DB View 已启用' : ''}）`,
             children: (
               <div className="flex flex-col gap-3 pb-4">
                 {/* 1. Web API 分发配置（本期核心支持） */}
@@ -1209,10 +1242,76 @@ export const SubscriptionDesignerDrawer: React.FC<SubscriptionDesignerDrawerProp
                   )}
                 </FormSection>
 
-                <details className="text-xs text-gray-500">
-                  <summary className="cursor-pointer">数据库只读视图（暂不支持）</summary>
-                  规划名称：<code>mdm_sub.{viewCode || '<view_code>'}</code>。保存订阅不会创建视图。
-                </details>
+                <FormSection
+                  title="DB View（ETL 数据库只读视图）"
+                  extra={
+                    <Switch
+                      size="small"
+                      checked={dbViewEnabled}
+                      onChange={(checked) => {
+                        setDbViewEnabled(checked);
+                        if (checked && !dbViewName.trim() && viewCode) {
+                          setDbViewName(`vw_${viewCode}`);
+                        }
+                      }}
+                      checkedChildren="开启"
+                      unCheckedChildren="关闭"
+                    />
+                  }
+                >
+                  {dbViewEnabled ? (
+                    <div className="flex flex-col gap-3">
+                      <div className="grid grid-cols-12 gap-3">
+                        <div className="col-span-4">
+                          <div className="text-xs text-gray-500 mb-1">目标只读 Schema</div>
+                          <Input size="small" readOnly value="mdm_sub" className="font-mono text-xs bg-slate-50" />
+                        </div>
+                        <div className="col-span-8">
+                          <div className="text-xs text-gray-500 mb-1">实时物理视图名（CREATE OR REPLACE VIEW）</div>
+                          <Input
+                            size="small"
+                            className="font-mono text-xs"
+                            placeholder={`vw_${viewCode || 'subscription'}`}
+                            value={dbViewName}
+                            onChange={(e) => setDbViewName(e.target.value)}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-12 gap-3 items-center">
+                        <div className="col-span-7">
+                          <div className="text-xs text-gray-500 mb-1">授权只读数据库角色（GRANT SELECT）</div>
+                          <Select
+                            size="small"
+                            mode="multiple"
+                            className="w-full"
+                            placeholder="选择允许 SELECT 该视图的 ETL/BI 只读角色"
+                            value={dbViewRoles}
+                            onChange={setDbViewRoles}
+                            options={DB_READONLY_ROLES.map((r) => ({
+                              label: `${r.label} (${r.desc})`,
+                              value: r.value,
+                            }))}
+                          />
+                        </div>
+                        <div className="col-span-5">
+                          <div className="text-xs text-gray-500 mb-1">版本标记切版联动</div>
+                          <Checkbox
+                            checked={dbViewAutoRebuild}
+                            onChange={(e) => setDbViewAutoRebuild(e.target.checked)}
+                            className="text-xs"
+                          >
+                            版本标记切换时自动重建视图
+                          </Checkbox>
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="text-xs text-gray-400">
+                      开启后将在独立只读 Schema <code>mdm_sub</code> 中维护实时数据库视图，供 DataX / Kettle / dbt / BI 通过 JDBC 直接只读抽取。
+                    </div>
+                  )}
+                </FormSection>
               </div>
             ),
           },
